@@ -9,7 +9,6 @@ from dotenv import load_dotenv
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 AGENT_DIR = Path(__file__).resolve().parent
-DATA_DIR = Path(os.getenv("VARYN_DATA_DIR", "")) if os.getenv("VARYN_DATA_DIR") else AGENT_DIR / "data"
 
 
 def load_base_config() -> dict:
@@ -34,6 +33,8 @@ DEFAULT_OPENROUTER_MODEL_CHAIN = PROVIDER_CONFIG.get("model_chain") or [
 load_dotenv(ROOT_DIR / ".env.local", override=False)
 load_dotenv(ROOT_DIR / "agent.env", override=False)
 load_dotenv(AGENT_DIR / ".env", override=False)
+
+DATA_DIR = Path(os.getenv("VARYN_DATA_DIR", "")) if os.getenv("VARYN_DATA_DIR") else AGENT_DIR / "data"
 
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")

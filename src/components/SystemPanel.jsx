@@ -1,4 +1,4 @@
-import { sourceHealthTitle, sourceStatusLabel } from "../app/systemHealth";
+import { sourceHealthTitle, sourceStatusLabel, sourceSuccessLabel } from "../app/systemHealth";
 
 export default function SystemPanel({ telemetry, status, sourceHealth, system }) {
   return (
@@ -6,7 +6,7 @@ export default function SystemPanel({ telemetry, status, sourceHealth, system })
       <div className="panel-heading">Sys Monitor</div>
       <div className="telemetry-note">
         {telemetry.source === "psutil"
-          ? "Live local telemetry"
+          ? "Agent host telemetry"
           : telemetry.source === "unavailable"
             ? "Telemetry unavailable"
             : "Telemetry connecting"}
@@ -51,7 +51,7 @@ export default function SystemPanel({ telemetry, status, sourceHealth, system })
           >
             <span>{label}</span>
             <strong>{sourceStatusLabel(source)}</strong>
-            <small>{source ? `${Math.round((1 - Number(source.error_rate || 0)) * 100)}%` : "--"}</small>
+            <small title="Observed request success rate; not data accuracy">{sourceSuccessLabel(source)}</small>
           </div>
         ))}
       </div>
@@ -73,8 +73,8 @@ export default function SystemPanel({ telemetry, status, sourceHealth, system })
         </div>
       ))}
       <div className="clearance-stack">
-        <span>AI Core Active</span>
-        <span>Local Agent 8788</span>
+        <span>AI Core {system.providerVerified ? "Responded" : system.provider === "Not configured" ? "Not configured" : "Unverified"}</span>
+        <span>{system.backend}</span>
         <span>Protocol Varyn</span>
       </div>
     </aside>

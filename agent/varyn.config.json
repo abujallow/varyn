@@ -14,11 +14,8 @@
     "frontend_port": 3200
   },
   "provider": {
-    "primary_model": "openai/gpt-oss-20b:free",
+    "primary_model": "openrouter/free",
     "model_chain": [
-      "openai/gpt-oss-20b:free",
-      "openai/gpt-oss-120b:free",
-      "qwen/qwen3-next-80b-a3b-instruct:free",
       "openrouter/free"
     ],
     "fallback_model": "openrouter/free",

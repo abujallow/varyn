@@ -43,7 +43,7 @@ def public_settings() -> dict:
             # same signal security.py's security_required() already trusts to force
             # security on in production. Reused here only to label the HUD's backend
             # status honestly (hosted vs. local) -- no secret or URL is exposed.
-            "hosted": bool(os.getenv("RENDER")),
+            "hosted": bool(os.getenv("RENDER") or os.getenv("RAILWAY_ENVIRONMENT_ID")),
         },
         "provider": {
             "name": "OpenRouter",

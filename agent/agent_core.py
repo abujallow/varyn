@@ -134,6 +134,15 @@ class AgentResult:
     confirmation: dict | None = None
 
 
+def owner_memory_context(store: LongTermMemoryStore | None, query: str, role: str) -> list[dict]:
+    if store is None or role != "owner":
+        return []
+    try:
+        return store.relevant_facts(query)
+    except (OSError, RuntimeError, ValueError):
+        return []
+
+
 def run_agent_turn(
     message: str,
     recent_context: list[dict],
@@ -160,7 +169,7 @@ def run_agent_turn(
         )
 
     tool_registry = registry or build_tool_registry()
-    durable_facts = long_term_memory.relevant_facts(clean_message) if long_term_memory else []
+    durable_facts = owner_memory_context(long_term_memory, clean_message, access_role)
     runtime = ToolRuntime(
         session_id=session_id,
         file_context=file_context,
@@ -286,7 +295,7 @@ def run_agent_turn_stream(
         return
 
     tool_registry = registry or build_tool_registry()
-    durable_facts = long_term_memory.relevant_facts(clean_message) if long_term_memory else []
+    durable_facts = owner_memory_context(long_term_memory, clean_message, access_role)
     runtime = ToolRuntime(
         session_id=session_id,
         file_context=file_context,

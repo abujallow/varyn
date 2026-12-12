@@ -184,6 +184,18 @@ describe("identifier hashing", () => {
     restore();
   });
 
+  it("separates owner and demo history for the same browser session", async () => {
+    const { mod, restore } = await freshModule({ VARYN_AUTH_SECRET: "secret" });
+    try {
+      const req = makeRequest({ "x-forwarded-for": "203.0.113.5" });
+      expect(mod.scopedSessionId(req, "same-session", "owner")).not.toBe(
+        mod.scopedSessionId(req, "same-session", "demo"),
+      );
+    } finally {
+      restore();
+    }
+  });
+
   it("differs for different sessions from the same IP", async () => {
     const { mod, restore } = await freshModule({ VARYN_AUTH_SECRET: "secret" });
     const req = makeRequest({ "x-forwarded-for": "203.0.113.5" });
@@ -191,5 +203,42 @@ describe("identifier hashing", () => {
     const b = mod.scopedSessionId(req, "session-y");
     expect(a).not.toBe(b);
     restore();
+  });
+});
+
+
+describe("Redis timeout protection", () => {
+  it("blocks chat and owner login when the SDK reports a timeout as success", async () => {
+    const { mod, restore } = await freshModule({
+      VARYN_RATELIMIT_REDIS_URL: "https://example.invalid",
+      VARYN_RATELIMIT_REDIS_TOKEN: "test-token",
+      NODE_ENV: "production",
+    });
+    try {
+      const request = makeRequest();
+      await mod.enforceChatLimit(request, "setup", false);
+      const timeout = { success: true, reason: "timeout" };
+      limiterInstances["varyn:chat:hour"].limit.mockResolvedValueOnce(timeout);
+      limiterInstances["varyn:owner-login"].limit.mockResolvedValueOnce(timeout);
+      expect((await mod.enforceChatLimit(request, "test", false)).response.status).toBe(503);
+      expect((await mod.enforceOwnerLoginLimit(request)).status).toBe(503);
+    } finally {
+      restore();
+    }
+  });
+
+  it("does not fall back to legacy credentials when the dedicated pair is incomplete", async () => {
+    const { mod, restore } = await freshModule({
+      VARYN_RATELIMIT_REDIS_URL: "https://example.invalid",
+      VARYN_RATELIMIT_REDIS_TOKEN: "",
+      KV_REST_API_URL: "https://legacy.invalid",
+      KV_REST_API_TOKEN: "legacy-token",
+      NODE_ENV: "production",
+    });
+    try {
+      expect((await mod.enforceChatLimit(makeRequest(), "test", false)).response.status).toBe(503);
+    } finally {
+      restore();
+    }
   });
 });

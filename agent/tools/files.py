@@ -41,7 +41,8 @@ class UploadValidationError(ValueError):
 
 
 def safe_session_id(session_id: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9_.-]+", "-", session_id or "local-preview")[:80]
+    cleaned = re.sub(r"[^a-zA-Z0-9_.-]+", "-", session_id or "local-preview")[:80]
+    return cleaned if cleaned not in {".", ".."} else "local-preview"
 
 
 def safe_filename(filename: str) -> str:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import platform
 import threading
 import time
@@ -69,7 +70,7 @@ def read_temperature() -> float | None:
     for entries in sensors.values():
         for entry in entries:
             current = getattr(entry, "current", None)
-            if isinstance(current, (int, float)):
+            if isinstance(current, (int, float)) and math.isfinite(current) and -50 <= current <= 150:
                 return round(float(current), 1)
     return None
 

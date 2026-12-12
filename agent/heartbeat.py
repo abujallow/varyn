@@ -118,7 +118,10 @@ class HeartbeatService:
                         "change_percent": values.get("intraday_move_percent"),
                         "source": values.get("source"),
                         "sampled_at": state.get("last_snapshot_at") or state.get("last_run"),
-                        "stale": not bool(values),
+                        "stale": not bool(values) or not state.get("last_snapshot_at") or
+                        (now - parse_datetime(state.get("last_snapshot_at"), now)).total_seconds() > config["interval_seconds"] * 2,
+                        "price_date": values.get("price_date"),
+                        "data_type": "daily_close",
                         "pinned": True,
                     }
                 )
@@ -771,6 +774,7 @@ def collect_market_snapshot(
                 "five_day_move_percent": round(five_day_move, 2),
                 "risk_score": heartbeat_risk_score(symbol, market_context),
                 "source": "yfinance",
+                "price_date": bars[-1].get("date") if bars else None,
             }
             if symbol in watchlist:
                 validated = validate_price_sources(
@@ -789,6 +793,7 @@ def collect_market_snapshot(
                             "source": validated.get("data_source") or "yfinance",
                             "confidence": validated.get("confidence"),
                             "source_changed": validated.get("source_changed", False),
+                            "price_date": validated.get("price_date"),
                         }
                     )
             else:
@@ -829,6 +834,7 @@ def collect_market_snapshot(
                         "source": "stooq",
                         "confidence": validated.get("confidence"),
                         "source_changed": True,
+                        "price_date": validated.get("price_date"),
                     }
                     continue
             errors.append(f"{symbol}: market data unavailable")

@@ -18,6 +18,7 @@ export async function prepareAgentRequest(
     return { response: securityUnavailableResponse() };
   }
   const owner = await isOwnerRequest();
+  const role = owner ? "owner" : "demo";
   if (ownerOnly && !owner) {
     return { response: ownerRequiredResponse() };
   }
@@ -29,10 +30,10 @@ export async function prepareAgentRequest(
   }
   return {
     owner,
-    role: owner ? "owner" : "demo",
-    sessionId: scopedSessionId(req, sessionId),
+    role,
+    sessionId: scopedSessionId(req, sessionId, role),
     rateLimitHeaders,
-    headers: (extra = {}) => agentHeaders(owner ? "owner" : "demo", extra),
+    headers: (extra = {}) => agentHeaders(role, extra),
   };
 }
 

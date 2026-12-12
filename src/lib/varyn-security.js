@@ -114,20 +114,28 @@ export function securityReadyForProduction() {
   return process.env.NODE_ENV !== "production" || Boolean(proxySecret());
 }
 
-export function scopedSessionId(req, rawSessionId) {
+export function scopedSessionId(req, rawSessionId, role = "demo") {
   const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
   const address = forwarded || req.headers.get("x-real-ip") || "local";
-  const raw = `${address}:${String(rawSessionId || "browser-session").slice(0, 120)}`;
+  const raw = JSON.stringify([role, address, String(rawSessionId || "browser-session").slice(0, 120)]);
   return `session-${createHmac("sha256", securitySecret() || proxySecret() || "varyn-local")
     .update(raw)
     .digest("hex")
     .slice(0, 32)}`;
 }
 
+function rateLimitUnavailable() {
+  return Response.json(
+    { error: "Anonymous request protection is temporarily unavailable. Please try again later.", code: "RATE_LIMIT_UNAVAILABLE" },
+    { status: 503 },
+  );
+}
+
 function redisClient() {
   if (redis) return redis;
-  const url = process.env.KV_REST_API_URL;
-  const token = process.env.KV_REST_API_TOKEN;
+  const dedicated = process.env.VARYN_RATELIMIT_REDIS_URL || process.env.VARYN_RATELIMIT_REDIS_TOKEN;
+  const url = dedicated ? process.env.VARYN_RATELIMIT_REDIS_URL : process.env.KV_REST_API_URL;
+  const token = dedicated ? process.env.VARYN_RATELIMIT_REDIS_TOKEN : process.env.KV_REST_API_TOKEN;
   if (!url || !token) return null;
   redis = new Redis({ url, token });
   return redis;
@@ -198,10 +206,7 @@ export async function enforceChatLimit(req, sessionId, isOwner) {
     if (process.env.NODE_ENV === "production") {
       return {
         blocked: true,
-        response: Response.json(
-          { error: "Anonymous request protection is temporarily unavailable. Please try again later." },
-          { status: 503 },
-        ),
+        response: rateLimitUnavailable(),
       };
     }
     return { blocked: false };
@@ -218,6 +223,9 @@ export async function enforceChatLimit(req, sessionId, isOwner) {
       active.globalDay.limit("all-anonymous-users"),
     ]);
     const results = { hour, day, sessionHour, sessionDay, global };
+    if (Object.values(results).some((result) => result.reason === "timeout")) {
+      return { blocked: true, response: rateLimitUnavailable() };
+    }
     const denied = Object.values(results).find((result) => !result.success);
     const diagnosticHeaders = Object.fromEntries(
       Object.entries(results).flatMap(([name, result]) => [
@@ -250,10 +258,7 @@ export async function enforceChatLimit(req, sessionId, isOwner) {
   } catch {
     return {
       blocked: true,
-      response: Response.json(
-        { error: "Anonymous request protection is temporarily unavailable. Please try again later." },
-        { status: 503 },
-      ),
+      response: rateLimitUnavailable(),
     };
   }
 }
@@ -267,6 +272,9 @@ export async function enforceOwnerLoginLimit(req) {
   }
   try {
     const result = await active.ownerLogin.limit(anonymousIdentifier(req));
+    if (result.reason === "timeout") {
+      return Response.json({ error: "Owner authentication is temporarily unavailable." }, { status: 503 });
+    }
     if (result.success) return null;
     return Response.json(
       { error: "Too many owner-access attempts. Please wait before trying again." },

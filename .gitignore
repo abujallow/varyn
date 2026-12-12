@@ -45,3 +45,7 @@ agent/data/sessions/
 
 .vercel
 .env*
+
+# Isolated recovery environment
+.venv/
+.pytest_cache/

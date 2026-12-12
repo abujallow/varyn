@@ -5,6 +5,7 @@ export function sourceStatusLabel(source) {
   if (status === "active") return "Active";
   if (status === "degraded") return "Degraded";
   if (status === "unavailable") return "Unavailable";
+  if (["stale", "failed", "disconnected", "connecting", "not configured"].includes(status)) return status[0].toUpperCase() + status.slice(1);
   return "Awaiting";
 }
 
@@ -23,4 +24,22 @@ export function backendLabel({ hosted, backendPort } = {}) {
   if (hosted) return "Hosted Agent";
   if (backendPort) return `Local Agent ${backendPort}`;
   return null;
+}
+
+// This measures observed request success, not data accuracy or freshness.
+export function sourceSuccessLabel(source) {
+  const attempts = Number(source?.attempts);
+  const rate = source?.error_rate;
+  if (!source || source.enabled === false || !(attempts > 0) ||
+      !["active", "degraded"].includes(source.status) ||
+      typeof rate !== "number" || !Number.isFinite(rate) || rate < 0 || rate > 1) return "--";
+  return `${Math.round((1 - rate) * 100)}%`;
+}
+
+export function providerLabels(provider = {}) {
+  if (provider.configured === false) return { provider: "Not configured", model: "Unavailable" };
+  return {
+    provider: provider.name ? `${provider.name} (unverified)` : "Unverified",
+    model: provider.active_model || provider.primary_model || "Unverified",
+  };
 }

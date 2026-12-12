@@ -101,6 +101,8 @@ def collect_quote_batch(symbols: list[str], refresh_frequency_seconds: int = 600
                 "change_percent": round(change, 2),
                 "sampled_at": sampled_at,
                 "source": "yfinance heartbeat cache",
+                "price_date": bars[-1].get("date") if bars else None,
+                "data_type": "daily_close",
                 "stale": False,
                 "error": None,
             }
@@ -144,6 +146,8 @@ def merge_quote_batch(
                 "change_percent": None,
                 "sampled_at": None,
                 "source": "yfinance heartbeat cache",
+                "price_date": bars[-1].get("date") if bars else None,
+                "data_type": "daily_close",
                 "stale": True,
                 "error": "No cached quote is available.",
             }
@@ -264,6 +268,8 @@ def quote_for_ticker(item: dict, quotes: dict, now: datetime, max_stale: int) ->
         "change_percent": quote.get("change_percent"),
         "sampled_at": quote.get("sampled_at"),
         "source": quote.get("source") or "yfinance heartbeat cache",
+        "price_date": quote.get("price_date"),
+        "data_type": "daily_close",
         "stale": bool(quote.get("stale") or too_old),
         "pinned": False,
     }

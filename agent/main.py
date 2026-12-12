@@ -174,6 +174,9 @@ def health_details():
 def config_public():
     payload = public_settings()
     status = provider_status()
+    payload["provider"]["configured"] = bool(status.get("openrouter_configured") or status.get("gemini_configured"))
+    payload["provider"]["name"] = "OpenRouter" if status.get("openrouter_configured") else "Gemini" if status.get("gemini_configured") else "None"
+    payload["provider"]["primary_model"] = status.get("openrouter_model") if status.get("openrouter_configured") else status.get("gemini_model")
     payload["provider"]["active_model"] = status.get("active_model")
     payload["provider"]["model_chain"] = status.get("openrouter_model_chain") or payload[
         "provider"
@@ -416,6 +419,18 @@ def reset_session(request: SessionRequest):
     }
 
 
+def chat_memory_summary(session_id: str, role: str, *, include_durable: bool = True) -> dict:
+    summary = memory.session_summary(session_id)
+    if role != "owner":
+        summary.pop("preferences", None)
+    elif include_durable:
+        try:
+            summary["durable_fact_count"] = len(long_term_memory.list_facts())
+        except (OSError, RuntimeError, ValueError):
+            summary["durable_status"] = "unavailable"
+    return summary
+
+
 @app.post("/chat")
 def chat(payload: ChatRequest, request: Request):
     message = payload.message.strip()
@@ -439,7 +454,7 @@ def chat(payload: ChatRequest, request: Request):
             "mode": "system_command",
             "analysis": None,
             "market": None,
-            "memory": memory.session_summary(payload.session_id),
+            "memory": chat_memory_summary(payload.session_id, request_role(request), include_durable=False),
             "file": memory.session_summary(payload.session_id).get("active_file"),
             "events": [{"type": "voice", "label": "Stop command handled locally"}],
         }
@@ -462,8 +477,7 @@ def chat(payload: ChatRequest, request: Request):
 
     memory_writer.submit(memory.add_turn, payload.session_id, "user", message)
     memory_writer.submit(memory.add_turn, payload.session_id, "assistant", result.reply)
-    memory_summary = memory.session_summary(payload.session_id)
-    memory_summary["durable_fact_count"] = len(long_term_memory.list_facts())
+    memory_summary = chat_memory_summary(payload.session_id, request_role(request))
 
     return {
         "reply": result.reply,
@@ -518,7 +532,7 @@ def stream_chat_events(request: ChatRequest, message: str, access_role: str):
             "analysis": None,
             "market": None,
             "market_contexts": [],
-            "memory": memory.session_summary(request.session_id),
+            "memory": chat_memory_summary(request.session_id, access_role, include_durable=False),
             "file": memory.session_summary(request.session_id).get("active_file"),
             "events": [{"type": "voice", "label": "Speech cancelled"}],
         }
@@ -564,8 +578,7 @@ def stream_chat_events(request: ChatRequest, message: str, access_role: str):
         return
 
     memory_writer.submit(memory.add_turn, request.session_id, "assistant", final_result.reply)
-    memory_summary = memory.session_summary(request.session_id)
-    memory_summary["durable_fact_count"] = len(long_term_memory.list_facts())
+    memory_summary = chat_memory_summary(request.session_id, access_role)
     events = condense_events(final_result.events)
     payload = {
         "reply": final_result.reply,

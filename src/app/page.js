@@ -10,7 +10,7 @@ import {
   splitForSpeech,
 } from "./speech";
 import { buildMarketTickerItems, formatMarketTimestamp } from "./marketTicker";
-import { backendLabel } from "./systemHealth";
+import { backendLabel, providerLabels } from "./systemHealth";
 import { createSingleFlightGuard } from "./confirmationResolution";
 import OrbitalField from "../components/OrbitalField";
 import MarketTicker from "../components/MarketTicker";
@@ -18,10 +18,10 @@ import SystemPanel from "../components/SystemPanel";
 import AnalysisPanel from "../components/AnalysisPanel";
 
 const initialEvents = [
-  { type: "system", label: "Varyn online" },
+  { type: "system", label: "Varyn initializing" },
   { type: "provider", label: "Provider connecting" },
-  { type: "system", label: "Local agent connecting" },
-  { type: "risk", label: "Risk engine active" },
+  { type: "system", label: "Agent connecting" },
+  { type: "risk", label: "Risk engine unverified" },
 ];
 
 const MAX_OPEN_MIC_AUTO_RESTARTS = 6;
@@ -135,15 +135,16 @@ export default function Home() {
   const [sessionId, setSessionId] = useState(() => createSessionId());
   const [selectedFile, setSelectedFile] = useState(null);
   const [speaking, setSpeaking] = useState(false);
-  const [status, setStatus] = useState("Online");
+  const [status, setStatus] = useState("Connecting");
   const [system, setSystem] = useState({
     agent: "Standby",
     provider: "Connecting",
+    providerVerified: false,
     model: "Configuring",
-    backend: "Local Agent",
-    memory: "Active",
-    risk: "Active",
-    market: "Active",
+    backend: "Connecting",
+    memory: "Unverified",
+    risk: "Unverified",
+    market: "Unverified",
     voice: "Standby",
     heartbeat: "Starting",
     data: "Connecting",
@@ -530,7 +531,8 @@ export default function Home() {
             setSystem((current) => ({
               ...current,
               agent: "Offline",
-              provider: "None",
+              provider: "Unavailable",
+              providerVerified: false,
             }));
             addLog({ type: "system", label: "HUD online; local intelligence layer offline" });
             return;
@@ -539,7 +541,7 @@ export default function Home() {
             setActiveAnalysis(null);
             setPendingConfirmation(null);
             setAgentReply(data.error);
-            setStatus(response.status === 429 ? "Demo limit reached" : "Request blocked");
+            setStatus(response.status === 429 ? "Demo limit reached" : response.status === 503 ? "Chat unavailable" : "Request blocked");
             addLog({ type: "error", label: data.error });
             return;
           }
@@ -610,9 +612,10 @@ export default function Home() {
         setSystem((current) => ({
           ...current,
           agent: "Online",
-          provider: data.provider === "openrouter" ? "OpenRouter" : data.provider || current.provider,
+          provider: data.provider === "openrouter" ? "OpenRouter" : data.provider === "gemini" ? "Gemini" : current.provider,
+          providerVerified: Boolean(data.model && ["openrouter", "gemini"].includes(data.provider)),
           model: data.model || current.model,
-          memory: data.memory ? "Active" : current.memory,
+          memory: data.memory?.durable_status === "unavailable" ? "Durable storage unavailable" : data.memory ? "Session active" : current.memory,
           risk: hasAnalysis ? "Analyzing" : "Active",
           market: data.market ? "Active" : current.market,
         }));
@@ -1183,8 +1186,13 @@ export default function Home() {
 
   useEffect(() => {
     let active = true;
-    fetch("/api/varyn/config", { cache: "no-store" })
-      .then((response) => response.json())
+    let retryTimer;
+    const loadConfig = () => fetch("/api/varyn/config", { cache: "no-store", signal: AbortSignal.timeout(8000) })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok || data.error) throw new Error("Configuration unavailable");
+        return data;
+      })
       .then((data) => {
         if (!active || data.error) return;
         stopPhrasesRef.current = data.voice?.stop_commands?.length ? data.voice.stop_commands : ["stop"];
@@ -1214,18 +1222,24 @@ export default function Home() {
         }));
         setSystem((current) => ({
           ...current,
-          provider: data.provider?.name || current.provider,
-          model: data.provider?.active_model || data.provider?.primary_model || current.model,
+          ...providerLabels(data.provider),
           backend: backendLabel({ hosted: backendHosted, backendPort }) || current.backend,
           voice: configuredVoiceMode === "open-mic" ? "Open mic standby" : "PTT ready",
         }));
+        setStatus((current) => current === "Connecting" ? "Agent ready" : current);
         addLog({ type: "system", label: "Runtime configuration loaded" });
       })
-      .catch(() => addLog({ type: "error", label: "Runtime configuration unavailable" }))
+      .catch(() => {
+        if (!active) return;
+        setSystem((current) => ({ ...current, provider: "Unavailable", providerVerified: false, model: "Unavailable", backend: "Disconnected" }));
+        addLog({ type: "error", label: "Runtime configuration unavailable; retrying" });
+        retryTimer = window.setTimeout(loadConfig, 15000);
+      })
       .finally(() => {
         if (active) setVoiceConfigReady(true);
       });
-    return () => { active = false; };
+    loadConfig();
+    return () => { active = false; window.clearTimeout(retryTimer); };
   }, [addLog]);
 
   useEffect(() => {
@@ -1390,7 +1404,7 @@ export default function Home() {
       if (requestInFlight) return;
       requestInFlight = true;
       try {
-        const response = await fetch("/api/varyn/telemetry", { cache: "no-store" });
+        const response = await fetch("/api/varyn/telemetry", { cache: "no-store", signal: AbortSignal.timeout(8000) });
         const data = await response.json();
         if (!response.ok || data.source !== "psutil") {
           throw new Error(data.error || "Telemetry unavailable");
@@ -1421,6 +1435,8 @@ export default function Home() {
           net: "N/A",
           netLevel: 0,
           proc: "N/A",
+          uptime: "N/A",
+          os: "N/A",
           source: "unavailable",
         }));
         if (!telemetryErrorRef.current) {
@@ -1449,7 +1465,7 @@ export default function Home() {
       if (requestInFlight) return;
       requestInFlight = true;
       try {
-        const response = await fetch("/api/varyn/heartbeat", { cache: "no-store" });
+        const response = await fetch("/api/varyn/heartbeat", { cache: "no-store", signal: AbortSignal.timeout(8000) });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "Heartbeat unavailable");
         if (!active) return;
@@ -1503,7 +1519,13 @@ export default function Home() {
         }
       } catch {
         if (!active) return;
-        setSystem((current) => ({ ...current, heartbeat: "Unavailable" }));
+        setSystem((current) => ({ ...current, heartbeat: "Unavailable", data: "Unavailable" }));
+        setSourceHealth((current) => ({ ...current, overall: "unavailable", sources: Object.fromEntries(
+          Object.entries(current.sources).map(([name, source]) => [name, { ...source, status: "stale" }]),
+        ) }));
+        setHeartbeatState((current) => ({ ...current, running: false, marketSnapshot: {
+          ...current.marketSnapshot, symbols: current.marketSnapshot.symbols.map((item) => ({ ...item, stale: true })),
+        } }));
         if (!heartbeatErrorRef.current) {
           addLog({ type: "error", label: "Heartbeat unavailable" });
           heartbeatErrorRef.current = true;

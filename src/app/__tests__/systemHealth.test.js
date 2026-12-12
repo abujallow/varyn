@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { backendLabel, sourceHealthTitle, sourceStatusLabel } from "../systemHealth.js";
+import { backendLabel, sourceHealthTitle, sourceStatusLabel, sourceSuccessLabel, providerLabels } from "../systemHealth.js";
 
 describe("sourceStatusLabel", () => {
   it("returns Awaiting for a missing source", () => {
@@ -85,5 +85,20 @@ describe("backendLabel", () => {
   it("returns null when neither signal is available yet", () => {
     expect(backendLabel({})).toBeNull();
     expect(backendLabel()).toBeNull();
+  });
+});
+
+
+describe("honest recovery statuses", () => {
+  it("does not give unchecked, stale or malformed sources 100%", () => {
+    for (const source of [undefined, {attempts: 0, error_rate: 0}, {attempts: 1, status: "stale", error_rate: 0}, {attempts: 1, status: "active", error_rate: null}]) {
+      expect(sourceSuccessLabel(source)).toBe("--");
+    }
+    expect(sourceSuccessLabel({attempts: 2, status: "active", error_rate: 0.5})).toBe("50%");
+  });
+  it("distinguishes configured from verified reasoning", () => {
+    expect(providerLabels({configured: false}).provider).toBe("Not configured");
+    expect(providerLabels({configured: true, name: "OpenRouter"}).provider).toBe("OpenRouter (unverified)");
+    expect(sourceStatusLabel({status: "stale"})).toBe("Stale");
   });
 });

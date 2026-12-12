@@ -22,7 +22,7 @@ OWNER_PREFIXES = (
 
 def security_required() -> bool:
     configured = os.getenv("VARYN_SECURITY_REQUIRED", "").strip().casefold()
-    return configured in {"1", "true", "yes", "on"} or bool(os.getenv("RENDER"))
+    return configured in {"1", "true", "yes", "on"} or bool(os.getenv("RENDER") or os.getenv("RAILWAY_ENVIRONMENT_ID"))
 
 
 def proxy_secret() -> str:

@@ -7,9 +7,9 @@ import {
 
 export default function MarketTicker({ proactivePaused, running, items, timestamp, sampledAt }) {
   return (
-    <section className="market-ticker" aria-label="Live heartbeat market watch">
+    <section className="market-ticker" aria-label="Cached heartbeat market watch">
       <div className="market-ticker-status">
-        <span>Online</span>
+        <span>{items.some((item) => item.available && !item.stale) ? "Cached daily prices" : "Data unavailable / stale"}</span>
         <small>{proactivePaused ? "Proactive paused" : running ? "Scanning" : "Market watch"}</small>
       </div>
       <div className="market-ticker-window">
@@ -26,10 +26,10 @@ export default function MarketTicker({ proactivePaused, running, items, timestam
                     key={`${cycleIndex}-${item.symbol}`}
                     title={item.stale
                       ? `${item.symbol} last-known value${quoteTime ? ` as of ${quoteTime}` : ""}; latest refresh unavailable`
-                      : `${item.symbol} latest cached heartbeat value`}
+                      : `${item.symbol} cached daily price${item.price_date ? ` for ${item.price_date}` : "; observation date unverified"}`}
                   >
                     <strong>{item.symbol}</strong>
-                    <span className="ticker-price">{isTickerAvailable(item) ? formatMarketPrice(item.price) : "Unavailable"}</span>
+                    <span className="ticker-price">{isTickerAvailable(item) ? formatMarketPrice(item.price) : "Unavailable"}{item.stale ? " (stale)" : ""}</span>
                     <span className={`ticker-change is-${changeTone}`}>
                       {isTickerAvailable(item) ? formatMarketChange(item.change_percent) : "--"}
                     </span>
@@ -41,7 +41,7 @@ export default function MarketTicker({ proactivePaused, running, items, timestam
         </div>
       </div>
       <time className="market-ticker-time" dateTime={sampledAt || undefined}>
-        {timestamp ? `As of ${timestamp}` : "Awaiting market scan..."}
+        {timestamp ? `Fetched ${timestamp}` : "Awaiting market scan..."}
       </time>
     </section>
   );
