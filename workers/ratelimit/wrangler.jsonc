@@ -1,0 +1,10 @@
+{
+  "name": "varyn-ratelimit-preview",
+  "main": "index.js",
+  "compatibility_date": "2026-12-12",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true, "head_sampling_rate": 0.05 },
+  "durable_objects": { "bindings": [{ "name": "LIMITS", "class_name": "RateLimits" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RateLimits"] }]
+}

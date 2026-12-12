@@ -242,3 +242,34 @@ describe("Redis timeout protection", () => {
     }
   });
 });
+
+describe("Cloudflare limiter selection", () => {
+  it("blocks both routes when the remote provider is selected but incomplete", async () => {
+    const { mod, restore } = await freshModule({
+      NODE_ENV: "production", VARYN_RATELIMIT_PROVIDER: "cloudflare",
+      VARYN_RATELIMIT_URL: "", VARYN_RATELIMIT_TOKEN: "",
+      KV_REST_API_URL: "https://legacy.invalid", KV_REST_API_TOKEN: "legacy",
+    });
+    try {
+      expect((await mod.enforceChatLimit(makeRequest(), "test", false)).response.status).toBe(503);
+      expect((await mod.enforceOwnerLoginLimit(makeRequest())).status).toBe(503);
+      expect(Object.keys(limiterInstances)).toHaveLength(0);
+    } finally {
+      restore();
+    }
+  });
+
+  it("fails closed on an incomplete remote success response", async () => {
+    const { mod, restore } = await freshModule({
+      NODE_ENV: "production", VARYN_RATELIMIT_PROVIDER: "cloudflare",
+      VARYN_RATELIMIT_URL: "https://limiter.example.invalid", VARYN_RATELIMIT_TOKEN: "synthetic-token",
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ global: { success: true } })));
+    try {
+      expect((await mod.enforceChatLimit(makeRequest(), "test", false)).response.status).toBe(503);
+    } finally {
+      vi.unstubAllGlobals();
+      restore();
+    }
+  });
+});

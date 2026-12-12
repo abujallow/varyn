@@ -5,7 +5,6 @@ import { Redis } from "@upstash/redis";
 
 const OWNER_COOKIE = "varyn_owner";
 const OWNER_SESSION_SECONDS = Number(process.env.VARYN_OWNER_SESSION_SECONDS || 60 * 60 * 8);
-const encoder = new TextEncoder();
 
 let redis;
 let limiters;
@@ -199,10 +198,55 @@ function anonymousSessionIdentifier(sessionId) {
     .digest("hex");
 }
 
+function remoteLimiterSelected() {
+  return process.env.VARYN_RATELIMIT_PROVIDER === "cloudflare" ||
+    Boolean(process.env.VARYN_RATELIMIT_URL || process.env.VARYN_RATELIMIT_TOKEN);
+}
+
+async function remoteLimits(kind, identifier, sessionIdentifier) {
+  const url = new URL(process.env.VARYN_RATELIMIT_URL || "");
+  const token = process.env.VARYN_RATELIMIT_TOKEN;
+  const local = url.protocol === "http:" && url.hostname === "127.0.0.1";
+  if (!token || (url.protocol !== "https:" && !local)) throw new Error("Limiter unavailable");
+  const digest = (value) => createHmac("sha256", token).update(value).digest("hex");
+  const response = await fetch(new URL("/check", url), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ kind, ip: digest(identifier), session: sessionIdentifier && digest(sessionIdentifier) }),
+    signal: AbortSignal.timeout(4000),
+    redirect: "error",
+    cache: "no-store",
+  });
+  if (!response.ok) throw new Error("Limiter unavailable");
+  const results = await response.json();
+  const names = kind === "login" ? ["ownerLogin"] : ["hour", "day", "sessionHour", "sessionDay", "global"];
+  return Object.fromEntries(names.map((name) => {
+    const result = results?.[name];
+    if (!result || typeof result.success !== "boolean" ||
+        ![result.limit, result.remaining, result.reset].every(Number.isSafeInteger) ||
+        result.limit <= 0 || result.remaining < 0 || result.remaining > result.limit || result.reset <= 0) {
+      throw new Error("Invalid limiter response");
+    }
+    return [name, result];
+  }));
+}
+
+async function redisChatLimits(active, identifier, sessionIdentifier) {
+  const [hour, day, sessionHour, sessionDay, global] = await Promise.all([
+    active.chatHour.limit(identifier),
+    active.chatDay.limit(identifier),
+    active.chatSessionHour.limit(sessionIdentifier),
+    active.chatSessionDay.limit(sessionIdentifier),
+    active.globalDay.limit("all-anonymous-users"),
+  ]);
+  return { hour, day, sessionHour, sessionDay, global };
+}
+
 export async function enforceChatLimit(req, sessionId, isOwner) {
   if (isOwner) return { blocked: false };
-  const active = configuredLimiters();
-  if (!active) {
+  const remote = remoteLimiterSelected();
+  const active = remote ? null : configuredLimiters();
+  if (!remote && !active) {
     if (process.env.NODE_ENV === "production") {
       return {
         blocked: true,
@@ -215,14 +259,8 @@ export async function enforceChatLimit(req, sessionId, isOwner) {
   const identifier = anonymousIdentifier(req, sessionId);
   const sessionIdentifier = anonymousSessionIdentifier(sessionId);
   try {
-    const [hour, day, sessionHour, sessionDay, global] = await Promise.all([
-      active.chatHour.limit(identifier),
-      active.chatDay.limit(identifier),
-      active.chatSessionHour.limit(sessionIdentifier),
-      active.chatSessionDay.limit(sessionIdentifier),
-      active.globalDay.limit("all-anonymous-users"),
-    ]);
-    const results = { hour, day, sessionHour, sessionDay, global };
+    const results = remote ? await remoteLimits("chat", identifier, sessionIdentifier)
+      : await redisChatLimits(active, identifier, sessionIdentifier);
     if (Object.values(results).some((result) => result.reason === "timeout")) {
       return { blocked: true, response: rateLimitUnavailable() };
     }
@@ -264,14 +302,17 @@ export async function enforceChatLimit(req, sessionId, isOwner) {
 }
 
 export async function enforceOwnerLoginLimit(req) {
-  const active = configuredLimiters();
-  if (!active) {
+  const remote = remoteLimiterSelected();
+  const active = remote ? null : configuredLimiters();
+  if (!remote && !active) {
     return process.env.NODE_ENV === "production"
       ? Response.json({ error: "Owner authentication is temporarily unavailable." }, { status: 503 })
       : null;
   }
   try {
-    const result = await active.ownerLogin.limit(anonymousIdentifier(req));
+    const identifier = anonymousIdentifier(req);
+    const result = remote ? (await remoteLimits("login", identifier)).ownerLogin
+      : await active.ownerLogin.limit(identifier);
     if (result.reason === "timeout") {
       return Response.json({ error: "Owner authentication is temporarily unavailable." }, { status: 503 });
     }
