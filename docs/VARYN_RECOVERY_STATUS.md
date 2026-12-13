@@ -1,8 +1,6 @@
 # Varyn recovery checkpoint
 
-Updated December 12, 2026 (Eastern). The live recovery is complete. Vercel serves rotated deployment `dpl_LjThzzpP9zfLYbMiS6Qi87Ai9ayi` and still blocks the revoked legacy owner cookie. The owner confirmed live login, microphone recognition, OpenRouter inference, and audible playback. The production branch setting and Render deployment remain as recorded in the cutover section below.
-
-Voice 2.0 is on local `development/varyn-voice-2`. The audition preview was built from `f054ed1` with isolated settings. The next gate is the owner's review of both profiles and approval of a separate production candidate. [Audition preview](https://varyn-9cfzcbwfk-abujallows-projects.vercel.app) · [Voice implementation and acceptance](VARYN_VOICE_CONSISTENCY.md)
+Updated December 12, 2026 (Eastern). **Voice 2.0 is live** at `varyn-ai.vercel.app`. Vercel deployment `dpl_4iPwqHVJfVmCL6QTHMdnZ9qgU782` is pinned to frontend source `e790517`. Heart defaults for users without a saved choice. The legacy owner-cookie deny rule is active. The frontend rollback target is `dpl_LjThzzpP9zfLYbMiS6Qi87Ai9ayi`. Render stays on `f175776` with restored Upstash exclusively for durable memory. [Voice release evidence](VARYN_VOICE_CONSISTENCY.md)
 
 ## Historical discovery and recovery evidence
 
@@ -130,7 +128,7 @@ The owner confirmed live owner authentication, microphone recognition, OpenRoute
 
 ## Voice 2.0 development
 
-- Production acceptance is closed. Voice work starts on local `development/varyn-voice-2` from recovery documentation commit `8396276`, whose application code matches live frontend source `edf3f21`. Keep Vercel production and the legacy owner-cookie firewall rule in place. Render remains on `f175776`. Git-triggered deploys from outdated `main` remain unsuitable.
+- Production acceptance is closed. Voice work starts on local `development/varyn-voice-2` from recovery documentation commit `8396276`, whose application code matches the recovered pre-Voice-2.0 frontend source `edf3f21`. Keep Vercel production and the legacy owner-cookie firewall rule in place. Render remains on `f175776`. Git-triggered deploys from outdated `main` remain unsuitable.
 - The voice-only preview has deployment-scoped loopback backend and rate limiter endpoints, an isolated signing secret, and placeholder proxy and KV settings. Use **Speech voice → Michael or Heart → Preview voice**. Production chat, Render and Upstash are outside this preview. Model and asset requests are public static downloads. Generated text stays in the browser worker.
 - The preview homepage returned 200 and its backend configuration endpoint returned 503. Live config returned 200 and a dummy request carrying the revoked cookie name returned 403. `origin/main` is still `e0e014d` and `origin/recovery/varyn-redis` is still `f175776`. The new development branch and later recovery documentation are local. No Git-triggered deploy was made.
 - Voice checks passed in hosted Edge and Chrome with distinct model audio and matching first-line PCM signatures. Model failure, microphone coordination, persistence, and uninterrupted fixture text passed. The 83-test frontend suite, lint, and Next.js build passed. Desktop and mobile listening approval remains open.
@@ -140,3 +138,10 @@ The owner confirmed live owner authentication, microphone recognition, OpenRoute
 
 - The owner approved Heart as the default and Michael as an alternative. Existing selections, including Off, persist. The protected local preview passed native Edge virtual microphone → preview Cloudflare limiter → isolated FastAPI → OpenRouter Free → Kokoro, then stopped speech and resumed open mic. This used isolated local storage and never reached production memory.
 - Frontend test-count reconciliation and licensing are recorded in [Varyn Voice Consistency](VARYN_VOICE_CONSISTENCY.md). The current 85 tests, lint, and production build passed. Keep `dpl_LjThzzpP9zfLYbMiS6Qi87Ai9ayi` as the Voice 2.0 rollback target and retain the legacy-cookie firewall rule.
+
+- Mobile coverage. Chrome emulating a Pixel 7 at 412 by 839 verified Heart playback, fit of the voice controls, saved Michael and Off, and text chat availability when Web Audio was disabled. Windows Playwright WebKit emulating an iPhone did not expose Web Audio and showed the same unsupported state. Physical Android and iOS playback remain unverified.
+- Release candidate. Vercel built `e790517` using Production configuration without assigning the live domain. Candidate `dpl_4iPwqHVJfVmCL6QTHMdnZ9qgU782` passed the API, security, OpenRouter market streaming, and 24 kHz Heart playback checks before promotion. The rollback deployment remains `dpl_LjThzzpP9zfLYbMiS6Qi87Ai9ayi`.
+
+- Promoted the exact validated deployment and verified the live alias. Live config, heartbeat, telemetry and auth returned 200. A dummy revoked cookie returned 403, and an invalid v2 signature did not authenticate. A live public OpenRouter stream returned 200 with the configured 10/hour limit and no owner memory fields. Heart rendered 124,200 samples at 24 kHz. The browser stopped speech on request. Production owner sign-in and a fresh owner durable read were not repeated on the Voice 2.0 release. Both had passed on the prior recovered deployment. Render, Upstash, Cloudflare quota configuration, and owner authentication code were untouched.
+- No rollback was needed. If necessary, restore `dpl_LjThzzpP9zfLYbMiS6Qi87Ai9ayi` through Vercel Instant Rollback while keeping the legacy-cookie deny rule active, then recheck the live alias, config and public chat.
+- The deployment was built from the local `development/varyn-voice-2` branch. `origin/main` still points to `e0e014d`, and `origin/recovery/varyn-redis` still points to `f175776`. The Voice 2.0 branch has no remote ref. Git integration and stale main auto-deploy remain separate housekeeping, along with Upstash inactivity protection, Stooq, and preview cleanup.
