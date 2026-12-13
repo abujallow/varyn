@@ -167,7 +167,7 @@ describe("owner authentication", () => {
         "ddb0fd2dede48502669718e09ef1447dba46f3d3822e9fbf05af11d874a0f23b",
     });
     await mod.authenticateOwner("correct-key");
-    cookieStore.set("varyn_owner", "tampered.token-value");
+    cookieStore.set("varyn_owner_v2", "tampered.token-value");
     const isOwner = await mod.isOwnerRequest();
     expect(isOwner).toBe(false);
     restore();
@@ -269,6 +269,34 @@ describe("Cloudflare limiter selection", () => {
       expect((await mod.enforceChatLimit(makeRequest(), "test", false)).response.status).toBe(503);
     } finally {
       vi.unstubAllGlobals();
+      restore();
+    }
+  });
+});
+
+
+describe("production owner session rotation", () => {
+  const ownerHash = "ddb0fd2dede48502669718e09ef1447dba46f3d3822e9fbf05af11d874a0f23b";
+
+  it("requires a distinct signing key and rejects an old signature even under the new cookie name", async () => {
+    const { mod, restore } = await freshModule({
+      VERCEL_ENV: "production", VARYN_AUTH_SECRET: "old-test-secret",
+      VARYN_OWNER_SIGNING_SECRET: "", VARYN_OWNER_ACCESS_HASH: ownerHash,
+    });
+    try {
+      expect(await mod.authenticateOwner("correct-key")).toBe(false);
+      process.env.VERCEL_ENV = "preview";
+      expect(await mod.authenticateOwner("correct-key")).toBe(true);
+      const staleCookie = cookieStore.get("varyn_owner_v2").value;
+      process.env.VERCEL_ENV = "production";
+      process.env.VARYN_OWNER_SIGNING_SECRET = "new-test-secret";
+      expect(await mod.isOwnerRequest()).toBe(false);
+      expect(await mod.authenticateOwner("correct-key")).toBe(true);
+      expect(await mod.isOwnerRequest()).toBe(true);
+      cookieStore = makeCookieStore();
+      cookieStore.set("varyn_owner", staleCookie);
+      expect(await mod.isOwnerRequest()).toBe(false);
+    } finally {
       restore();
     }
   });

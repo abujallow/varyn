@@ -3,7 +3,7 @@ import { cookies } from "next/headers";
 import { Ratelimit } from "@upstash/ratelimit";
 import { Redis } from "@upstash/redis";
 
-const OWNER_COOKIE = "varyn_owner";
+const OWNER_COOKIE = "varyn_owner_v2";
 const OWNER_SESSION_SECONDS = Number(process.env.VARYN_OWNER_SESSION_SECONDS || 60 * 60 * 8);
 
 let redis;
@@ -11,6 +11,11 @@ let limiters;
 
 function securitySecret() {
   return process.env.VARYN_AUTH_SECRET || "";
+}
+
+function ownerSigningSecret() {
+  return process.env.VARYN_OWNER_SIGNING_SECRET ||
+    (process.env.VERCEL_ENV === "production" ? "" : securitySecret());
 }
 
 function proxySecret() {
@@ -28,7 +33,7 @@ function safeEqual(left, right) {
 }
 
 function sign(value) {
-  return createHmac("sha256", securitySecret()).update(value).digest("base64url");
+  return createHmac("sha256", ownerSigningSecret()).update(value).digest("base64url");
 }
 
 function makeOwnerToken() {
@@ -39,7 +44,7 @@ function makeOwnerToken() {
 }
 
 function verifyOwnerToken(token) {
-  if (!token || !securitySecret()) return false;
+  if (!token || !ownerSigningSecret()) return false;
   const [payload, signature] = token.split(".");
   if (!payload || !signature || !safeEqual(signature, sign(payload))) return false;
   try {
@@ -51,7 +56,7 @@ function verifyOwnerToken(token) {
 }
 
 export function ownerAuthConfigured() {
-  return Boolean(securitySecret() && ownerAccessHash());
+  return Boolean(ownerSigningSecret() && ownerAccessHash());
 }
 
 export async function isOwnerRequest() {
