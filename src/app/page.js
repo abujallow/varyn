@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Maximize2, Minimize2, MoreHorizontal } from "lucide-react";
-import { createVoicePlayer, prepareVoiceParts } from "./voicePlayback";
-import { readVoiceProfile, VOICE_PREFERENCE_KEY, VOICE_PREVIEW, VOICE_PROFILES } from "./voiceProfiles";
+import { createVoicePlayer, prepareVoiceParts, supportsVoicePlayback } from "./voicePlayback";
+import { DEFAULT_VOICE_PROFILE, readVoiceProfile, VOICE_PREFERENCE_KEY, VOICE_PREVIEW, VOICE_PROFILES } from "./voiceProfiles";
 import { buildMarketTickerItems, formatMarketTimestamp } from "./marketTicker";
 import { backendLabel, providerLabels } from "./systemHealth";
 import { createSingleFlightGuard } from "./confirmationResolution";
@@ -177,7 +177,8 @@ export default function Home() {
     sources: {},
     updatedAt: null,
   });
-  const [voiceProfile, setVoiceProfile] = useState("");
+  const [voiceProfile, setVoiceProfile] = useState(DEFAULT_VOICE_PROFILE);
+  const [voicePlaybackSupported, setVoicePlaybackSupported] = useState(true);
   const [voicePreferencesReady, setVoicePreferencesReady] = useState(false);
   const [voiceOutputStatus, setVoiceOutputStatus] = useState("");
   const [voiceOutputBusy, setVoiceOutputBusy] = useState(false);
@@ -213,7 +214,7 @@ export default function Home() {
   const openMicVisibilityResumeRef = useRef(false);
   const lastCommandRef = useRef({ text: "", time: 0 });
   const speechRunRef = useRef(0);
-  const voiceProfileRef = useRef("");
+  const voiceProfileRef = useRef(DEFAULT_VOICE_PROFILE);
   const voicePlayerRef = useRef(null);
   const voiceOutputBusyRef = useRef(false);
   const paragraphPauseRef = useRef(170);
@@ -365,7 +366,7 @@ export default function Home() {
 
   const speak = useCallback((text) => {
     const profile = voiceProfileRef.current;
-    if (!profile) return false;
+    if (!profile || !supportsVoicePlayback(window)) return false;
     const parts = prepareVoiceParts(text, paragraphPauseRef.current);
     if (!parts.length) return false;
 
@@ -418,8 +419,9 @@ export default function Home() {
       voiceProfileRef.current = profile;
       setVoiceProfile(profile);
     } catch {
-      // Storage can be disabled. The default remains text-only.
+      // Storage can be disabled. Use the default for this visit.
     }
+    setVoicePlaybackSupported(supportsVoicePlayback(window));
     setVoicePreferencesReady(true);
   }, []);
 
@@ -459,7 +461,7 @@ export default function Home() {
         return;
       }
 
-      unlockVoice();
+      const audioUnlocked = unlockVoice();
       if (voiceOutputBusyRef.current) {
         cancelSpeech("Interrupted by new turn");
       }
@@ -474,6 +476,7 @@ export default function Home() {
         return;
       }
       lastCommandRef.current = { text: cleanInput, time: now };
+      if (audioUnlocked) voicePlayerRef.current?.warm();
 
       setCommand("");
       setMemoArtifacts([]);
@@ -1795,11 +1798,13 @@ export default function Home() {
               <option value="">Off</option>
               {Object.entries(VOICE_PROFILES).map(([id, profile]) => <option key={id} value={id}>{profile.label}</option>)}
             </select>
-            <button className="control-button" type="button" disabled={!voiceProfile || voiceOutputBusy} onClick={previewVoice}>
+            <button className="control-button" type="button" disabled={!voicePlaybackSupported || !voicePreferencesReady || !voiceProfile || voiceOutputBusy} onClick={previewVoice}>
               Preview voice
             </button>
             <span role="status" className="voice-output-status">
-              {voiceOutputStatus || (voiceProfile ? "Runs on this device. First use downloads the voice model." : "Speech output is off.")}
+              {!voicePlaybackSupported
+                ? "Speech playback is unavailable in this browser. Text chat is available."
+                : voiceOutputStatus || (voiceProfile ? "Runs on this device. First use downloads the voice model." : "Speech output is off.")}
             </span>
           </div>
           {!voiceSupported && <p>{voiceError}</p>}

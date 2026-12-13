@@ -1,8 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { prepareVoiceParts } from "../voicePlayback";
+import { prepareVoiceParts, supportsVoicePlayback } from "../voicePlayback";
 import { readVoiceProfile, VOICE_PROFILES } from "../voiceProfiles";
 
 describe("Voice 2.0", () => {
+  it("defaults to Heart only when there is no saved choice", () => {
+    expect(readVoiceProfile(null)).toBe("heart");
+    expect(readVoiceProfile("")).toBe("");
+    expect(readVoiceProfile("michael")).toBe("michael");
+  });
+
+  it("can identify browsers without the required playback APIs", () => {
+    const browser = { AudioContext: class {}, Worker: class {}, WebAssembly: {} };
+    expect(supportsVoicePlayback(browser)).toBe(true);
+    expect(supportsVoicePlayback({ ...browser, Worker: undefined })).toBe(false);
+    expect(supportsVoicePlayback(undefined)).toBe(false);
+  });
+
   it("keeps exact listed identities and treats unknown stored profiles as off", () => {
     expect(readVoiceProfile("michael")).toBe("michael");
     expect(readVoiceProfile("heart")).toBe("heart");

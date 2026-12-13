@@ -135,3 +135,8 @@ The owner confirmed live owner authentication, microphone recognition, OpenRoute
 - The preview homepage returned 200 and its backend configuration endpoint returned 503. Live config returned 200 and a dummy request carrying the revoked cookie name returned 403. `origin/main` is still `e0e014d` and `origin/recovery/varyn-redis` is still `f175776`. The new development branch and later recovery documentation are local. No Git-triggered deploy was made.
 - Voice checks passed in hosted Edge and Chrome with distinct model audio and matching first-line PCM signatures. Model failure, microphone coordination, persistence, and uninterrupted fixture text passed. The 83-test frontend suite, lint, and Next.js build passed. Desktop and mobile listening approval remains open.
 - Follow [Varyn Voice Consistency](VARYN_VOICE_CONSISTENCY.md) for the implementation, browser evidence, hosted audition and production approval gate. Upstash inactivity policy, Stooq and infrastructure cleanup remain under Final manual production acceptance above.
+
+## Heart default and release verification
+
+- The owner approved Heart as the default and Michael as an alternative. Existing selections, including Off, persist. The protected local preview passed native Edge virtual microphone → preview Cloudflare limiter → isolated FastAPI → OpenRouter Free → Kokoro, then stopped speech and resumed open mic. This used isolated local storage and never reached production memory.
+- Frontend test-count reconciliation and licensing are recorded in [Varyn Voice Consistency](VARYN_VOICE_CONSISTENCY.md). The current 85 tests, lint, and production build passed. Keep `dpl_LjThzzpP9zfLYbMiS6Qi87Ai9ayi` as the Voice 2.0 rollback target and retain the legacy-cookie firewall rule.

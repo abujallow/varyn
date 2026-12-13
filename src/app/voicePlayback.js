@@ -47,14 +47,30 @@ function waitForAbortable(signal, start) {
   });
 }
 
+export function supportsVoicePlayback(browser) {
+  return Boolean(browser?.AudioContext && browser.Worker && browser.WebAssembly);
+}
+
 export function createVoicePlayer() {
   let context;
   let worker;
   let active;
   let nextId = 0;
 
+  function getWorker() {
+    if (!worker) {
+      const current = new Worker("/voice-engine/worker.js", { type: "module" });
+      worker = current;
+      current.addEventListener("error", () => {
+        current.terminate();
+        if (worker === current) worker = undefined;
+      }, { once: true });
+    }
+    return worker;
+  }
+
   function unlock() {
-    if (!window.AudioContext || !window.Worker || !window.WebAssembly) return false;
+    if (!supportsVoicePlayback(window)) return false;
     try {
       context ??= new AudioContext();
       context.resume().catch(() => {});
@@ -110,7 +126,7 @@ export function createVoicePlayer() {
     const run = ++nextId;
 
     try {
-      worker ??= new Worker("/voice-engine/worker.js", { type: "module" });
+      getWorker();
       let pending = render(parts[0], profile, run, signal);
       for (const [index, part] of parts.entries()) {
         onState("preparing");
@@ -153,6 +169,14 @@ export function createVoicePlayer() {
     context = undefined;
   }
 
-  return { unlock, play, cancel, dispose };
+  function warm() {
+    try {
+      getWorker().postMessage({ warm: true });
+    } catch {
+      // Playback reports initialization failures when audio is requested.
+    }
+  }
+
+  return { unlock, warm, play, cancel, dispose };
 }
 

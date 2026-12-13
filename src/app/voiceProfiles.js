@@ -1,3 +1,4 @@
+export const DEFAULT_VOICE_PROFILE = "heart";
 export const VOICE_PREFERENCE_KEY = "varyn.voice.profile.v2";
 
 export const VOICE_PROFILES = Object.freeze({
@@ -6,6 +7,7 @@ export const VOICE_PROFILES = Object.freeze({
 });
 
 export function readVoiceProfile(value) {
+  if (value === null) return DEFAULT_VOICE_PROFILE;
   return Object.hasOwn(VOICE_PROFILES, value) ? value : "";
 }
 
