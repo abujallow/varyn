@@ -121,3 +121,9 @@ Upstash's FAQ describes notices before deletion after roughly 30 inactive days. 
 ## Final manual production acceptance
 
 The owner confirmed live owner authentication, microphone recognition, OpenRouter processing, and audible playback on `varyn-ai.vercel.app`. Recognition misheard the wake-name spelling as “Viren” once. Speech output sounded French on this check despite expected American English, consistent with the recorded device-voice drift. Voice 2.0 is the next isolated task. Production remains the rotated deployment and the legacy cookie firewall stays in place. Open follow-ups include Upstash inactivity monitoring and confirmation of qualifying health checks, the Stooq timeout, authenticated Render rollback-ID reconciliation, retiring preview infrastructure and credentials when approved, and deliberate Git reconciliation without automatic production redeploy.
+
+## Voice 2.0 development
+
+- Production acceptance is closed. Voice work starts on local `development/varyn-voice-2` from recovery documentation commit `8396276`, whose application code matches live frontend source `edf3f21`. Keep Vercel production and the legacy owner-cookie firewall rule in place. Render remains on `f175776`. Git-triggered deploys from outdated `main` remain unsuitable.
+- The voice-only preview has deployment-scoped loopback backend and rate limiter endpoints plus dummy auth, proxy and KV settings. Use **Speech voice → Michael or Heart → Preview voice**. Production chat, Render and Upstash are outside this preview. Model and asset requests are public static downloads. Generated text stays in the browser worker.
+- Follow [Varyn Voice Consistency](VARYN_VOICE_CONSISTENCY.md) for the implementation, browser evidence, hosted audition and production approval gate. Upstash inactivity policy, Stooq and infrastructure cleanup remain under Final manual production acceptance above.

@@ -1950,4 +1950,23 @@ input:focus-visible {
   }
 }
 
+.voice-output {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.65rem;
+  margin-top: 0.55rem;
+  font-size: 0.75rem;
+}
 
+.voice-output select {
+  color: inherit;
+  background: #141c28;
+  border: 1px solid #536177;
+  border-radius: 0.35rem;
+  padding: 0.3rem 0.45rem;
+}
+
+.voice-output-status {
+  color: #adbbcc;
+}

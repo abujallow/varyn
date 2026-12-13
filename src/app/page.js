@@ -3,12 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Maximize2, Minimize2, MoreHorizontal } from "lucide-react";
-import {
-  DEFAULT_PREFERRED_VOICES,
-  sanitizeForSpeech,
-  selectPreferredVoices,
-  splitForSpeech,
-} from "./speech";
+import { createVoicePlayer, prepareVoiceParts } from "./voicePlayback";
+import { readVoiceProfile, VOICE_PREFERENCE_KEY, VOICE_PREVIEW, VOICE_PROFILES } from "./voiceProfiles";
 import { buildMarketTickerItems, formatMarketTimestamp } from "./marketTicker";
 import { backendLabel, providerLabels } from "./systemHealth";
 import { createSingleFlightGuard } from "./confirmationResolution";
@@ -181,7 +177,9 @@ export default function Home() {
     sources: {},
     updatedAt: null,
   });
-  const [voiceConfigReady, setVoiceConfigReady] = useState(false);
+  const [voiceProfile, setVoiceProfile] = useState("");
+  const [voiceOutputStatus, setVoiceOutputStatus] = useState("");
+  const [voiceOutputBusy, setVoiceOutputBusy] = useState(false);
 
   const fileInputRef = useRef(null);
   const stageRef = useRef(null);
@@ -214,18 +212,10 @@ export default function Home() {
   const openMicVisibilityResumeRef = useRef(false);
   const lastCommandRef = useRef({ text: "", time: 0 });
   const speechRunRef = useRef(0);
-  const preferredVoiceRef = useRef(null);
-  const voiceCandidatesRef = useRef([]);
-  const failedVoiceNamesRef = useRef(new Set());
-  const voiceChoiceRef = useRef(DEFAULT_PREFERRED_VOICES[0]);
-  const voicePreferredNamesRef = useRef(DEFAULT_PREFERRED_VOICES);
-  const voiceRateRef = useRef(1.0);
-  const voicePitchRef = useRef(0.99);
+  const voiceProfileRef = useRef("");
+  const voicePlayerRef = useRef(null);
+  const voiceOutputBusyRef = useRef(false);
   const paragraphPauseRef = useRef(170);
-  const voiceTestTextRef = useRef("Varyn voice online.");
-  const voiceTestCompleteRef = useRef(false);
-  const voiceTestRunRef = useRef(0);
-  const speechPauseTimerRef = useRef(null);
   const telemetryErrorRef = useRef(false);
   const heartbeatErrorRef = useRef(false);
   const seenNoticeIdsRef = useRef(new Set());
@@ -311,11 +301,13 @@ export default function Home() {
     (label = "Speech cancelled") => {
       speechRunRef.current += 1;
       if (typeof window !== "undefined") {
-        window.speechSynthesis?.cancel();
+        voicePlayerRef.current?.cancel();
         window.clearTimeout(silenceTimerRef.current);
         window.clearTimeout(recognitionRestartTimerRef.current);
-        window.clearTimeout(speechPauseTimerRef.current);
       }
+      voiceOutputBusyRef.current = false;
+      setVoiceOutputBusy(false);
+      setVoiceOutputStatus("");
       pauseForSpeechRef.current = false;
       commandBufferRef.current = "";
       submitOnEndRef.current = false;
@@ -333,7 +325,7 @@ export default function Home() {
 
   const restartRecognition = useCallback((captureMode = voiceModeRef.current) => {
     const recognition = recognitionRef.current;
-    if (!recognition || recognitionActiveRef.current || recognitionStartPendingRef.current) return false;
+    if (!recognition || pauseForSpeechRef.current || recognitionActiveRef.current || recognitionStartPendingRef.current) return false;
 
     if (captureMode === "open-mic") {
       if (typeof document !== "undefined" && document.hidden) {
@@ -364,109 +356,90 @@ export default function Home() {
     }
   }, [addLog]);
 
-  const speak = useCallback(
-    (text) => {
-      const speechParts = splitForSpeech(
-        text,
-        paragraphPauseRef.current,
-      )
-        .map((part) => ({
-          ...part,
-          text: part.sentences
-            .map((sentence) => {
-              const cleanSentence = sanitizeForSpeech(sentence);
-              if (!cleanSentence) return "";
-              const ending = sentence.match(/[.!?]+\s*$/)?.[0].trim().slice(-1) || ".";
-              return `${cleanSentence}${ending}`;
-            })
-            .filter(Boolean)
-            .join(" "),
-        }))
-        .filter((part) => part.text);
-      if (typeof window === "undefined" || !window.speechSynthesis || speechParts.length === 0) return;
+  const unlockVoice = useCallback(() => {
+    if (!voiceProfileRef.current) return false;
+    voicePlayerRef.current ??= createVoicePlayer();
+    return voicePlayerRef.current.unlock();
+  }, []);
 
-      const runId = speechRunRef.current + 1;
-      speechRunRef.current = runId;
-      voiceTestCompleteRef.current = true;
-      voiceTestRunRef.current += 1;
-      window.speechSynthesis.cancel();
-      window.clearTimeout(speechPauseTimerRef.current);
+  const speak = useCallback((text) => {
+    const profile = voiceProfileRef.current;
+    if (!profile) return false;
+    const parts = prepareVoiceParts(text, paragraphPauseRef.current);
+    if (!parts.length) return false;
 
-      const recognition = recognitionRef.current;
-      const shouldResume = openMicEnabledRef.current;
-      if (recognition && recognitionActiveRef.current) {
-        pauseForSpeechRef.current = true;
-        recognition.stop();
-        recognitionActiveRef.current = false;
-      }
+    const runId = ++speechRunRef.current;
+    const player = voicePlayerRef.current;
+    if (!player) {
+      setVoiceOutputStatus("Select Preview voice to enable audio.");
+      return false;
+    }
 
-      const finishSpeech = () => {
-        if (speechRunRef.current !== runId) return;
-        setSpeaking(false);
-        pauseForSpeechRef.current = false;
-        openMicTurnPendingRef.current = false;
-        setSystem((current) => ({ ...current, voice: shouldResume ? "Open mic ready" : "Standby" }));
-        if (shouldResume && openMicEnabledRef.current) {
-          window.clearTimeout(recognitionRestartTimerRef.current);
-          recognitionRestartTimerRef.current = window.setTimeout(() => restartRecognition("open-mic"), 320);
-        }
-      };
+    voiceOutputBusyRef.current = true;
+    setVoiceOutputBusy(true);
+    setSpeaking(false);
+    pauseForSpeechRef.current = true;
+    window.clearTimeout(recognitionRestartTimerRef.current);
+    if (recognitionActiveRef.current || recognitionStartPendingRef.current) {
+      submitOnEndRef.current = false;
+      intentionalAbortRef.current = true;
+      recognitionRef.current?.abort();
+    }
 
-      const availableVoices = voiceCandidatesRef.current.filter(
-        (voice) => !failedVoiceNamesRef.current.has(voice.name),
-      );
-      const selectedIndex = availableVoices.findIndex(
-        (voice) => voice === preferredVoiceRef.current || voice.name === preferredVoiceRef.current?.name,
-      );
-      if (selectedIndex > 0) {
-        availableVoices.unshift(...availableVoices.splice(selectedIndex, 1));
-      }
-      const playbackChoices = [...availableVoices, null];
+    player.play(parts, profile, (phase) => {
+      if (runId !== speechRunRef.current) return;
+      setSpeaking(phase === "speaking");
+      setVoiceOutputStatus(phase === "speaking" ? "Speaking" : "Preparing voice…");
+      setSystem((current) => ({ ...current, voice: phase === "speaking" ? "Speaking" : "Preparing voice" }));
+    }).then(() => {
+      if (runId === speechRunRef.current) setVoiceOutputStatus("Voice ready");
+    }).catch((error) => {
+      if (runId === speechRunRef.current) setVoiceOutputStatus(error.message || "Voice unavailable.");
+    }).finally(() => {
+      if (runId !== speechRunRef.current) return;
+      voiceOutputBusyRef.current = false;
+      setVoiceOutputBusy(false);
+      setSpeaking(false);
+      pauseForSpeechRef.current = false;
+      openMicTurnPendingRef.current = false;
+      const resume = openMicEnabledRef.current;
+      setSystem((current) => ({ ...current, voice: resume ? "Open mic ready" : "Standby" }));
+      if (resume) recognitionRestartTimerRef.current = window.setTimeout(() => restartRecognition("open-mic"), 320);
+    });
 
-      const playPart = (partIndex, voiceIndex) => {
-        if (speechRunRef.current !== runId) return;
-        const part = speechParts[partIndex];
-        const voice = playbackChoices[voiceIndex] || null;
-        const utterance = new SpeechSynthesisUtterance(part.text);
-        if (voice) utterance.voice = voice;
-        utterance.rate = voiceRateRef.current;
-        utterance.pitch = voicePitchRef.current;
-        utterance.volume = 1;
-        utterance.onstart = () => {
-          if (speechRunRef.current !== runId) return;
-          if (voice) preferredVoiceRef.current = voice;
-          setSpeaking(true);
-          setSystem((current) => ({ ...current, voice: "Speaking" }));
-        };
-        utterance.onend = () => {
-          if (speechRunRef.current !== runId) return;
-          if (partIndex === speechParts.length - 1) {
-            finishSpeech();
-            return;
-          }
-          speechPauseTimerRef.current = window.setTimeout(
-            () => playPart(partIndex + 1, voiceIndex),
-            part.pauseAfterMs,
-          );
-        };
-        utterance.onerror = () => {
-          if (speechRunRef.current !== runId) return;
-          if (voice) failedVoiceNamesRef.current.add(voice.name);
-          if (voiceIndex + 1 < playbackChoices.length) {
-            preferredVoiceRef.current = playbackChoices[voiceIndex + 1] || null;
-            playPart(partIndex, voiceIndex + 1);
-            return;
-          }
-          preferredVoiceRef.current = null;
-          finishSpeech();
-        };
-        window.speechSynthesis.speak(utterance);
-      };
+    return true;
+  }, [restartRecognition]);
 
-      playPart(0, 0);
-    },
-    [restartRecognition],
-  );
+  useEffect(() => {
+    try {
+      const profile = readVoiceProfile(window.localStorage.getItem(VOICE_PREFERENCE_KEY));
+      voiceProfileRef.current = profile;
+      setVoiceProfile(profile);
+    } catch {
+      // Storage can be disabled. The default remains text-only.
+    }
+  }, []);
+
+  const changeVoiceProfile = (value) => {
+    const profile = readVoiceProfile(value);
+    if (voiceOutputBusyRef.current) {
+      cancelSpeech();
+      if (openMicEnabledRef.current) restartRecognition("open-mic");
+    }
+    voiceProfileRef.current = profile;
+    setVoiceProfile(profile);
+    setVoiceOutputStatus("");
+    try {
+      window.localStorage.setItem(VOICE_PREFERENCE_KEY, profile);
+    } catch {
+      setVoiceOutputStatus("Voice preference could not be saved in this browser.");
+    }
+  };
+
+  const previewVoice = () => {
+    if (unlockVoice()) speak(VOICE_PREVIEW);
+    else setVoiceOutputStatus("Voice playback is unavailable in this browser.");
+  };
 
   const processCommand = useCallback(
     async (input, source = "typed") => {
@@ -482,7 +455,8 @@ export default function Home() {
         return;
       }
 
-      if (typeof window !== "undefined" && (speaking || window.speechSynthesis?.speaking)) {
+      unlockVoice();
+      if (voiceOutputBusyRef.current) {
         cancelSpeech("Interrupted by new turn");
       }
       if (openMicEnabledRef.current && recognitionActiveRef.current) {
@@ -503,6 +477,7 @@ export default function Home() {
       setVoiceError("");
       setProcessing(true);
       setStatus("Thinking");
+      let audioStarted = false;
       setSystem((current) => ({ ...current, agent: "Thinking" }));
       setAgentReply("Consulting the local Varyn agent...");
       addLog({ type: "user", label: `Command received: ${cleanInput.slice(0, 48)}` });
@@ -624,7 +599,7 @@ export default function Home() {
         if (hasAnalysis) {
           addLog({ type: "risk", label: "Structured risk panel generated" });
         }
-        if (data.reply || data.spoken) speak(data.reply || data.spoken);
+        if (data.reply || data.spoken) audioStarted = speak(data.reply || data.spoken);
       } catch (error) {
         console.error("Varyn frontend error:", error);
         setActiveAnalysis(null);
@@ -632,12 +607,18 @@ export default function Home() {
         setStatus("Agent offline");
         setSystem((current) => ({ ...current, agent: "Offline" }));
         addLog({ type: "error", label: "Local agent unavailable" });
-        speak("I cannot reach the local Varyn agent yet. Start the Python agent backend, then try again.");
+        audioStarted = speak("I cannot reach the local Varyn agent yet. Start the Python agent backend, then try again.");
       } finally {
         setProcessing(false);
+        if (!audioStarted && openMicEnabledRef.current && !voiceOutputBusyRef.current) {
+          pauseForSpeechRef.current = false;
+          openMicTurnPendingRef.current = false;
+          window.clearTimeout(recognitionRestartTimerRef.current);
+          recognitionRestartTimerRef.current = window.setTimeout(() => restartRecognition("open-mic"), 320);
+        }
       }
     },
-    [addLog, cancelSpeech, restartRecognition, sessionId, speak, speaking],
+    [addLog, cancelSpeech, restartRecognition, sessionId, speak, unlockVoice],
   );
 
   useEffect(() => {
@@ -722,11 +703,12 @@ export default function Home() {
     };
 
     recognition.onspeechstart = () => {
-      if (window.speechSynthesis?.speaking) cancelSpeech("Interrupted by user speech");
+      if (pauseForSpeechRef.current) return;
       setStatus("Listening");
     };
 
     recognition.onresult = (event) => {
+      if (pauseForSpeechRef.current) return;
       let finalText = "";
       let interimText = "";
       for (let index = 0; index < event.results.length; index += 1) {
@@ -795,7 +777,7 @@ export default function Home() {
         return;
       }
 
-      if (captureModeRef.current === "push-to-talk" && pushToTalkHeldRef.current) {
+      if (!pauseForSpeechRef.current && captureModeRef.current === "push-to-talk" && pushToTalkHeldRef.current) {
         window.clearTimeout(recognitionRestartTimerRef.current);
         recognitionRestartTimerRef.current = window.setTimeout(() => restartRecognition("push-to-talk"), 180);
         return;
@@ -823,7 +805,8 @@ export default function Home() {
     const recognition = ensureRecognition();
     if (!recognition) return;
 
-    if (window.speechSynthesis?.speaking || speaking) cancelSpeech("Interrupted by push-to-talk");
+    unlockVoice();
+    if (voiceOutputBusyRef.current) cancelSpeech("Interrupted by push-to-talk");
     window.clearTimeout(recognitionRestartTimerRef.current);
     window.clearTimeout(silenceTimerRef.current);
     pushToTalkHeldRef.current = true;
@@ -837,7 +820,7 @@ export default function Home() {
     addLog({ type: "voice", label: "Push-to-talk started" });
 
     if (!recognitionActiveRef.current) restartRecognition("push-to-talk");
-  }, [addLog, cancelSpeech, ensureRecognition, restartRecognition, speaking]);
+  }, [addLog, cancelSpeech, ensureRecognition, restartRecognition, unlockVoice]);
 
   const releasePushToTalk = useCallback(() => {
     if (!pushToTalkHeldRef.current) return;
@@ -863,7 +846,8 @@ export default function Home() {
     const recognition = ensureRecognition();
     if (!recognition) return;
 
-    if (window.speechSynthesis?.speaking || speaking) cancelSpeech("Interrupted by new voice turn");
+    unlockVoice();
+    if (voiceOutputBusyRef.current) cancelSpeech("Interrupted by new voice turn");
     openMicRestartCountRef.current = 0;
     openMicVisibilityResumeRef.current = false;
     openMicEnabledRef.current = true;
@@ -874,7 +858,7 @@ export default function Home() {
     setSystem((current) => ({ ...current, voice: "Open mic ready" }));
     addLog({ type: "voice", label: "Open mic enabled" });
     restartRecognition("open-mic");
-  }, [addLog, cancelSpeech, ensureRecognition, openMicAvailable, restartRecognition, speaking]);
+  }, [addLog, cancelSpeech, ensureRecognition, openMicAvailable, restartRecognition, unlockVoice]);
 
   const stopVoice = useCallback(() => {
     openMicEnabledRef.current = false;
@@ -1198,19 +1182,10 @@ export default function Home() {
         stopPhrasesRef.current = data.voice?.stop_commands?.length ? data.voice.stop_commands : ["stop"];
         const configuredVoiceMode = data.voice?.input_mode === "open-mic" ? "open-mic" : "push-to-talk";
         const configuredPushKey = data.voice?.push_to_talk_key || "Space";
-        const configuredRate = Number(data.voice?.rate);
-        const configuredPitch = Number(data.voice?.pitch);
         const configuredParagraphPause = Number(data.voice?.paragraph_pause_ms);
         voiceModeRef.current = configuredVoiceMode;
         pushToTalkKeyRef.current = configuredPushKey;
-        voiceChoiceRef.current = data.voice?.choice || DEFAULT_PREFERRED_VOICES[0];
-        voicePreferredNamesRef.current = data.voice?.preferred_voices?.length
-          ? data.voice.preferred_voices
-          : DEFAULT_PREFERRED_VOICES;
-        voiceRateRef.current = Number.isFinite(configuredRate) ? configuredRate : 1.0;
-        voicePitchRef.current = Number.isFinite(configuredPitch) ? configuredPitch : 0.99;
         paragraphPauseRef.current = Number.isFinite(configuredParagraphPause) ? configuredParagraphPause : 170;
-        voiceTestTextRef.current = data.voice?.test_utterance || "Varyn voice online.";
         setVoiceMode(configuredVoiceMode);
         setPushToTalkKey(configuredPushKey);
         setOpenMicAvailable(data.voice?.open_mic_enabled !== false);
@@ -1234,9 +1209,6 @@ export default function Home() {
         setSystem((current) => ({ ...current, provider: "Unavailable", providerVerified: false, model: "Unavailable", backend: "Disconnected" }));
         addLog({ type: "error", label: "Runtime configuration unavailable; retrying" });
         retryTimer = window.setTimeout(loadConfig, 15000);
-      })
-      .finally(() => {
-        if (active) setVoiceConfigReady(true);
       });
     loadConfig();
     return () => { active = false; window.clearTimeout(retryTimer); };
@@ -1246,6 +1218,7 @@ export default function Home() {
     if (typeof window === "undefined") return undefined;
     const silenceTimer = silenceTimerRef;
     const recognitionRestartTimer = recognitionRestartTimerRef;
+    const voicePlayer = voicePlayerRef;
     setCurrentTime(formatTime());
     const clockTimer = window.setInterval(() => setCurrentTime(formatTime()), 1000);
     const onKeyDown = (event) => {
@@ -1262,8 +1235,8 @@ export default function Home() {
       window.clearInterval(clockTimer);
       window.clearTimeout(silenceTimer.current);
       window.clearTimeout(recognitionRestartTimer.current);
-      window.clearTimeout(speechPauseTimerRef.current);
-      window.speechSynthesis?.cancel();
+      speechRunRef.current += 1;
+      voicePlayer.current?.dispose();
       listeningRef.current = false;
       recognitionRef.current?.abort();
     };
@@ -1285,88 +1258,6 @@ export default function Home() {
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
   }, [restartRecognition]);
-
-  useEffect(() => {
-    if (typeof window === "undefined" || !window.speechSynthesis || !voiceConfigReady) return undefined;
-    const synthesis = window.speechSynthesis;
-    let disposed = false;
-    let testTimer = null;
-
-    const testCandidates = (voices) => {
-      if (disposed || voiceTestCompleteRef.current || voices.length === 0) return;
-      if (voiceTestRunRef.current > 0) synthesis.cancel();
-      const candidates = selectPreferredVoices(
-        voices,
-        voiceChoiceRef.current,
-        voicePreferredNamesRef.current,
-      );
-      voiceCandidatesRef.current = candidates;
-      preferredVoiceRef.current = candidates[0] || null;
-      if (candidates.length === 0) {
-        voiceTestCompleteRef.current = true;
-        return;
-      }
-
-      const testRun = voiceTestRunRef.current + 1;
-      voiceTestRunRef.current = testRun;
-      const tryCandidate = (index) => {
-        if (disposed || voiceTestCompleteRef.current || voiceTestRunRef.current !== testRun) return;
-        const voice = candidates[index];
-        if (!voice) {
-          preferredVoiceRef.current = null;
-          voiceTestCompleteRef.current = true;
-          return;
-        }
-
-        let settled = false;
-        const utterance = new SpeechSynthesisUtterance(voiceTestTextRef.current);
-        utterance.voice = voice;
-        utterance.rate = voiceRateRef.current;
-        utterance.pitch = voicePitchRef.current;
-        utterance.volume = 1;
-        const tryNext = () => {
-          if (settled || disposed || voiceTestRunRef.current !== testRun) return;
-          settled = true;
-          window.clearTimeout(testTimer);
-          failedVoiceNamesRef.current.add(voice.name);
-          tryCandidate(index + 1);
-        };
-        utterance.onstart = () => {
-          if (disposed || voiceTestRunRef.current !== testRun) return;
-          preferredVoiceRef.current = voice;
-        };
-        utterance.onend = () => {
-          if (settled || disposed || voiceTestRunRef.current !== testRun) return;
-          settled = true;
-          window.clearTimeout(testTimer);
-          preferredVoiceRef.current = voice;
-          voiceTestCompleteRef.current = true;
-        };
-        utterance.onerror = tryNext;
-        testTimer = window.setTimeout(() => {
-          synthesis.cancel();
-          tryNext();
-        }, 3500);
-        synthesis.speak(utterance);
-      };
-      tryCandidate(0);
-    };
-
-    const updatePreferredVoice = () => testCandidates(synthesis.getVoices());
-    const onWindowLoad = () => updatePreferredVoice();
-    synthesis.addEventListener?.("voiceschanged", updatePreferredVoice);
-    if (document.readyState === "complete") {
-      window.setTimeout(updatePreferredVoice, 0);
-    } else {
-      window.addEventListener("load", onWindowLoad, { once: true });
-    }
-    return () => {
-      disposed = true;
-      window.clearTimeout(testTimer);
-      synthesis.removeEventListener?.("voiceschanged", updatePreferredVoice);
-      window.removeEventListener("load", onWindowLoad);
-    };
-  }, [voiceConfigReady]);
 
   useEffect(() => {
     if (typeof window === "undefined") return undefined;
@@ -1853,7 +1744,10 @@ export default function Home() {
                 {openMicEnabled ? "Disable open mic" : "Enable open mic"}
               </button>
             )}
-            <button className="control-button danger" onClick={() => cancelSpeech("Speech cancelled")} type="button">
+            <button className="control-button danger" onClick={() => {
+              cancelSpeech();
+              if (openMicEnabledRef.current) restartRecognition("open-mic");
+            }} type="button">
               Stop speaking
             </button>
             <button
@@ -1890,6 +1784,19 @@ export default function Home() {
                 </button>
               </div>
             </details>
+          </div>
+          <div className="voice-output">
+            <label htmlFor="varyn-voice-profile">Speech voice</label>
+            <select id="varyn-voice-profile" value={voiceProfile} onChange={(event) => changeVoiceProfile(event.target.value)}>
+              <option value="">Off</option>
+              {Object.entries(VOICE_PROFILES).map(([id, profile]) => <option key={id} value={id}>{profile.label}</option>)}
+            </select>
+            <button className="control-button" type="button" disabled={!voiceProfile || voiceOutputBusy} onClick={previewVoice}>
+              Preview voice
+            </button>
+            <span role="status" className="voice-output-status">
+              {voiceOutputStatus || (voiceProfile ? "Runs on this device. First use downloads the voice model." : "Speech output is off.")}
+            </span>
           </div>
           {!voiceSupported && <p>{voiceError}</p>}
         </form>

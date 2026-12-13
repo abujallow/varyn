@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_PREFERRED_VOICES,
   sanitizeForSpeech,
-  selectPreferredVoices,
   splitForSpeech,
 } from "../speech.js";
 
@@ -33,7 +31,7 @@ describe("sanitizeForSpeech", () => {
 
   it("converts dollar-million shorthand to spoken words", () => {
     const out = sanitizeForSpeech("Revenue was $1.5 million last quarter.");
-    expect(out.toLowerCase()).toContain("million dollars");
+    expect(out.toLowerCase()).toContain("one point five million dollars");
   });
 
   it("converts percent signs to spoken word", () => {
@@ -143,41 +141,5 @@ describe("splitForSpeech", () => {
   it("produces non-empty sentence arrays for each paragraph", () => {
     const parts = splitForSpeech("Sentence one. Sentence two.");
     expect(parts[0].sentences.length).toBeGreaterThan(0);
-  });
-});
-
-describe("selectPreferredVoices", () => {
-  const voices = [
-    { name: "Microsoft David", lang: "en-US" },
-    { name: "Microsoft Andrew Multilingual Online (Natural)", lang: "en-US" },
-    { name: "Google UK English", lang: "en-GB" },
-    { name: "Google Deutsch", lang: "de-DE" },
-  ];
-
-  it("returns empty array for empty/invalid input", () => {
-    expect(selectPreferredVoices([])).toEqual([]);
-    expect(selectPreferredVoices(null)).toEqual([]);
-  });
-
-  it("prioritizes the configured voice first", () => {
-    const result = selectPreferredVoices(voices, "Microsoft David");
-    expect(result[0].name).toBe("Microsoft David");
-  });
-
-  it("prioritizes preferred-name matches over generic en-US voices", () => {
-    const result = selectPreferredVoices(voices, "", DEFAULT_PREFERRED_VOICES);
-    expect(result[0].name).toBe("Microsoft Andrew Multilingual Online (Natural)");
-  });
-
-  it("deduplicates voices by voiceURI/lang", () => {
-    const duped = [...voices, voices[0]];
-    const result = selectPreferredVoices(duped);
-    const names = result.map((v) => v.name);
-    expect(names.filter((n) => n === "Microsoft David").length).toBe(1);
-  });
-
-  it("includes all voices eventually, even non-English ones", () => {
-    const result = selectPreferredVoices(voices);
-    expect(result.some((v) => v.name === "Google Deutsch")).toBe(true);
   });
 });

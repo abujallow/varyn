@@ -1,0 +1,147 @@
+import { sanitizeForSpeech, splitForSpeech } from "./speech";
+
+const MODEL_TIMEOUT_MS = 120_000;
+const MAX_CHUNK_LENGTH = 240;
+
+export function prepareVoiceParts(text, paragraphPause) {
+  const pronounce = (ticker) => [...ticker].join(" ");
+  const normalized = String(text ?? "")
+    .replace(/\bVaryn\b/gi, "Vair-in")
+    .replace(/\bS&P\b/g, "S and P")
+    .replace(/\bP\/E\b/g, "P E")
+    .replace(/\b(?:ETF|GDP|CPI|FOMC|SEC|EPS|CFPB|USD|IPO|ROI)\b/g, pronounce)
+    .replace(/(?:\$|\b(?:ticker\s+|NASDAQ:\s*|NYSE:\s*))([A-Z]{1,6}(?:\.[A-Z])?)\b/g, (match, ticker) => (
+      match.replace(ticker, pronounce(ticker.replace(".", " "))).replace(/^\$/, "")
+    ));
+  return splitForSpeech(normalized.replace(/```[\s\S]*?```/g, " "), paragraphPause).flatMap(({ sentences, pauseAfterMs }) => {
+    const spoken = sentences.map((sentence) => {
+      const content = sanitizeForSpeech(sentence);
+      return content ? content + (sentence.trim().match(/[.!?]$/)?.[0] || ".") : "";
+    }).filter(Boolean).join(" ");
+    const chunks = spoken.match(new RegExp(`.{1,${MAX_CHUNK_LENGTH}}(?:\\s|$)|\\S+`, "g")) || [];
+    return chunks.map((chunk, index) => ({
+      text: chunk.trim(),
+      pauseAfterMs: index === chunks.length - 1 ? pauseAfterMs : 0,
+    }));
+  });
+}
+
+function waitForAbortable(signal, start) {
+  return new Promise((resolve, reject) => {
+    let cleanup;
+    const finish = (callback, value) => {
+      signal.removeEventListener("abort", abort);
+      cleanup?.();
+      callback(value);
+    };
+    const abort = () => finish(reject, signal.reason);
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      cleanup = start((value) => finish(resolve, value), (error) => finish(reject, error));
+    } catch (error) {
+      finish(reject, error);
+    }
+  });
+}
+
+export function createVoicePlayer() {
+  let context;
+  let worker;
+  let active;
+  let nextId = 0;
+
+  function unlock() {
+    if (!window.AudioContext || !window.Worker || !window.WebAssembly) return false;
+    try {
+      context ??= new AudioContext();
+      context.resume().catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function cancel() {
+    if (!active) return;
+    active.abort();
+    active = undefined;
+    worker?.postMessage({ run: ++nextId });
+  }
+
+  async function play(parts, profile, onState) {
+    cancel();
+    if (!context) throw new Error("Audio unavailable. Select Preview voice to enable it.");
+    const controller = new AbortController();
+    active = controller;
+    const signal = controller.signal;
+    const run = ++nextId;
+
+    try {
+      worker ??= new Worker("/voice-engine/worker.js", { type: "module" });
+      for (const part of parts) {
+        const id = ++nextId;
+        onState("preparing");
+        const { audio, sampleRate } = await waitForAbortable(signal, (resolve, reject) => {
+          const currentWorker = worker;
+          const onMessage = ({ data }) => {
+            if (data.id !== id) return;
+            if (data.error || !data.audio?.length) reject(new Error("The selected voice could not load or generate audio. Try Preview voice again."));
+            else resolve(data);
+          };
+          const onError = () => {
+            currentWorker.terminate();
+            worker = undefined;
+            reject(new Error("The voice engine is unavailable in this browser."));
+          };
+          const timer = setTimeout(() => {
+            currentWorker.terminate();
+            worker = undefined;
+            reject(new Error("The voice engine timed out. Try Preview voice again."));
+          }, MODEL_TIMEOUT_MS);
+          currentWorker.addEventListener("message", onMessage);
+          currentWorker.addEventListener("error", onError);
+          currentWorker.postMessage({ id, run, text: part.text, profile });
+          return () => {
+            clearTimeout(timer);
+            currentWorker.removeEventListener("message", onMessage);
+            currentWorker.removeEventListener("error", onError);
+          };
+        });
+        if (context.state !== "running") throw new Error("Audio playback is blocked. Select Preview voice to enable it.");
+        const buffer = context.createBuffer(1, audio.length, sampleRate);
+        buffer.copyToChannel(audio, 0);
+        await waitForAbortable(signal, (resolve) => {
+          const source = context.createBufferSource();
+          source.buffer = buffer;
+          source.connect(context.destination);
+          source.onended = resolve;
+          source.start();
+          onState("speaking");
+          return () => {
+            source.onended = null;
+            if (signal.aborted) source.stop();
+            source.disconnect();
+          };
+        });
+        if (part.pauseAfterMs) await waitForAbortable(signal, (resolve) => {
+          const timer = setTimeout(resolve, part.pauseAfterMs);
+          return () => clearTimeout(timer);
+        });
+      }
+    } finally {
+      if (active === controller) active = undefined;
+    }
+  }
+
+  function dispose() {
+    cancel();
+    worker?.terminate();
+    worker = undefined;
+    context?.close().catch(() => {});
+    context = undefined;
+  }
+
+  return { unlock, play, cancel, dispose };
+}
+

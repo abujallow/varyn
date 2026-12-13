@@ -49,3 +49,6 @@ agent/data/sessions/
 # Isolated recovery environment
 .venv/
 .pytest_cache/
+
+# Generated browser voice runtime
+/public/voice-engine/

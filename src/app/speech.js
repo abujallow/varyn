@@ -18,17 +18,6 @@ const DAY_ORDINAL_WORDS = [
   "twenty-sixth", "twenty-seventh", "twenty-eighth", "twenty-ninth", "thirtieth", "thirty-first",
 ];
 
-export const DEFAULT_PREFERRED_VOICES = [
-  "Microsoft Andrew Multilingual Online (Natural)",
-  "Microsoft Ava Multilingual Online (Natural)",
-  "Microsoft Brian Multilingual Online (Natural)",
-  "Microsoft Ava Online (Natural)",
-  "Microsoft Emma Online (Natural)",
-  "Microsoft Andrew Online (Natural)",
-  "Microsoft Brian Online (Natural)",
-  "Microsoft Aria Online (Natural)",
-];
-
 export function splitForSpeech(text, paragraphPauseMs = 170) {
   if (!text) return [];
   const paragraphs = String(text).split(/\n\s*\n+/).map((part) => part.trim()).filter(Boolean);
@@ -82,16 +71,15 @@ function integerToWords(value) {
   return `${value < 0 ? "minus " : ""}${words.join(" ")}`;
 }
 
-function numberToWords(value, maximumDecimals = 2) {
-  const numeric = Number(String(value).replaceAll(",", ""));
-  if (!Number.isFinite(numeric)) return String(value);
-  const rounded = Number(numeric.toFixed(maximumDecimals));
-  const [integerPart, decimalPart] = Math.abs(rounded).toString().split(".");
-  const words = [integerToWords(Number(integerPart))];
-  if (decimalPart) {
-    words.push("point", ...decimalPart.split("").map((digit) => SMALL_NUMBERS[Number(digit)]));
-  }
-  return `${rounded < 0 ? "minus " : ""}${words.join(" ")}`.replace(/^minus minus /, "minus ");
+function numberToWords(value) {
+  const normalized = String(value).replaceAll(",", "");
+  const [integer, fraction] = normalized.replace(/^-/, "").split(".");
+  const whole = Number(integer);
+  if (!Number.isSafeInteger(whole) || whole >= 1e15) return normalized;
+  const decimals = fraction ? ["point", ...[...fraction].map((digit) => SMALL_NUMBERS[Number(digit)])] : [];
+  return [normalized.startsWith("-") ? "minus" : "", integerToWords(whole), ...decimals]
+    .filter(Boolean)
+    .join(" ");
 }
 
 function yearToWords(year) {
@@ -156,24 +144,22 @@ export function sanitizeForSpeech(text) {
     ))
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi, " ")
     .replace(/(\d+)\s*[Yy]\s*[-\u2013\u2014]\s*(\d+)\s*[Yy]\b/g, (_, first, second) => (
-      `${numberToWords(first, 0)}-year minus ${numberToWords(second, 0)}-year`
+      `${numberToWords(first)}-year minus ${numberToWords(second)}-year`
     ))
     .replace(
       /\$\s*(-?\d[\d,]*(?:\.\d+)?)\s*(thousand|million|billion|trillion)\b(?:\s*USD)?/gi,
       (_, value, scale) => {
-        const wholeMagnitude = String(value).split(".")[0];
-        return `${numberToWords(wholeMagnitude, 0)} ${scale.toLowerCase()} dollars`;
+        return `${numberToWords(value)} ${scale.toLowerCase()} dollars`;
       },
     )
     .replace(/\$\s*(-?\d[\d,]*(?:\.\d+)?)\s*([KMBT])\b/gi, (_, value, suffix) => {
       const scales = { K: "thousand", M: "million", B: "billion", T: "trillion" };
-      const wholeMagnitude = String(value).split(".")[0];
-      return `${numberToWords(wholeMagnitude, 0)} ${scales[suffix.toUpperCase()]} dollars`;
+      return `${numberToWords(value)} ${scales[suffix.toUpperCase()]} dollars`;
     })
     .replace(/\$\s*(-?\d[\d,]*(?:\.\d+)?)/g, (_, value) => `${numberToWords(value)} dollars`)
     .replace(/(-?\d[\d,]*(?:\.\d+)?)\s*%/g, (_, value) => `${numberToWords(value)} percent`)
-    .replace(/\b(-?\d[\d,]*\.\d+)\b/g, (_, value) => numberToWords(value, 3))
-    .replace(/\b(\d+)\s*[Yy]\b/g, (_, value) => `${numberToWords(value, 0)}-year`)
+    .replace(/(?<![\w-])(-?\d[\d,]*\.\d+)\b/g, (_, value) => numberToWords(value))
+    .replace(/\b(\d+)\s*[Yy]\b/g, (_, value) => `${numberToWords(value)}-year`)
     .replace(/[\\/()[\]{}]+/g, " ")
     .replace(/[|>`~*_#]+/g, " ")
     .replace(/[.;:!?]+/g, " ")
@@ -181,44 +167,4 @@ export function sanitizeForSpeech(text) {
     .trim();
 
   return cleaned;
-}
-
-export function selectPreferredVoices(
-  voices,
-  configuredVoice = "",
-  preferredNames = DEFAULT_PREFERRED_VOICES,
-) {
-  if (!Array.isArray(voices) || voices.length === 0) return [];
-
-  const result = [];
-  const seen = new Set();
-  const add = (voice) => {
-    if (!voice) return;
-    const key = `${voice.voiceURI || voice.name}|${voice.lang || ""}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    result.push(voice);
-  };
-  const exact = (name) => voices.find(
-    (voice) => String(voice.name || "").toLowerCase() === String(name || "").toLowerCase(),
-  );
-
-  if (configuredVoice && configuredVoice !== "browser-default") add(exact(configuredVoice));
-  preferredNames.forEach((name) => add(exact(name)));
-  voices
-    .filter((voice) => String(voice.lang || "").toLowerCase() === "en-us")
-    .filter((voice) => /natural/i.test(String(voice.name || "")))
-    .forEach(add);
-  voices
-    .filter((voice) => String(voice.lang || "").toLowerCase() === "en-us")
-    .forEach(add);
-  voices
-    .filter((voice) => String(voice.lang || "").toLowerCase().startsWith("en-"))
-    .forEach(add);
-  voices.forEach(add);
-  return result;
-}
-
-export function selectPreferredVoice(voices, configuredVoice, preferredNames) {
-  return selectPreferredVoices(voices, configuredVoice, preferredNames)[0] || null;
 }
