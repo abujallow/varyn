@@ -149,3 +149,7 @@ The owner confirmed live owner authentication, microphone recognition, OpenRoute
 ## Voice 2.1 isolated optimization
 
 Work starts from live source `e790517`. Existing production authentication, Render, Upstash and Cloudflare remain in place. Browser preload, progressive playback and benchmarks are in [Voice 2.1 checkpoint](VARYN_VOICE_CONSISTENCY.md). Preview and mobile checks are required before proposing any production change.
+
+- Approval source `81ff844` is Ready at the [hosted voice audition](https://varyn-9pfk4rwj6-abujallows-projects.vercel.app). The production alias still resolves to `dpl_4iPwqHVJfVmCL6QTHMdnZ9qgU782`. Use the [local protected chat preview](http://127.0.0.1:13232) for a real chat turn and the hosted preview for the fixed speech sample.
+- Desktop first-sentence synthesis remains about 4.04–4.70 seconds after speakable text with a warmed WASM worker. The hosted sample and mobile-emulated sample produced the same 24 kHz Heart PCM signature as Voice 2.0. WebGPU was slower on the test machine, and a four-thread WASM diagnostic offered a small gain while requiring changed cross-origin isolation. The target of 1–3 seconds remains open.
+- Browser regressions for Off, Save Data, cancellation, microphone resumption and final-text whitespace passed. All 89 tests, lint and build passed. The repository contains the measured breakdowns and the two preview addresses. Approval remains pending. The local branch carries the source and evidence without a remote push or production promotion.
