@@ -1,6 +1,12 @@
 # Varyn recovery checkpoint
 
-Updated December 12, 2026 (Eastern). Recovery checkout is `work/varyn`, based on `abujallow/varyn` commit `e0e014d`. The November patch is preserved in the working tree. The active checkout at `C:\varyn` and production have not received these code changes.
+Updated December 12, 2026 (Eastern). The live recovery is complete. Vercel serves rotated deployment `dpl_LjThzzpP9zfLYbMiS6Qi87Ai9ayi` and still blocks the revoked legacy owner cookie. The owner confirmed live login, microphone recognition, OpenRouter inference, and audible playback. The production branch setting and Render deployment remain as recorded in the cutover section below.
+
+Voice 2.0 is on local `development/varyn-voice-2`. The audition preview was built from `f054ed1` with isolated settings. The next gate is the owner's review of both profiles and approval of a separate production candidate. [Audition preview](https://varyn-9cfzcbwfk-abujallows-projects.vercel.app) · [Voice implementation and acceptance](VARYN_VOICE_CONSISTENCY.md)
+
+## Historical discovery and recovery evidence
+
+The following sections preserve the original baseline and phased cutover evidence. The original base was `e0e014d` in the recovery checkout at `work/varyn`.
 
 ## Production blocker
 
@@ -125,5 +131,7 @@ The owner confirmed live owner authentication, microphone recognition, OpenRoute
 ## Voice 2.0 development
 
 - Production acceptance is closed. Voice work starts on local `development/varyn-voice-2` from recovery documentation commit `8396276`, whose application code matches live frontend source `edf3f21`. Keep Vercel production and the legacy owner-cookie firewall rule in place. Render remains on `f175776`. Git-triggered deploys from outdated `main` remain unsuitable.
-- The voice-only preview has deployment-scoped loopback backend and rate limiter endpoints plus dummy auth, proxy and KV settings. Use **Speech voice → Michael or Heart → Preview voice**. Production chat, Render and Upstash are outside this preview. Model and asset requests are public static downloads. Generated text stays in the browser worker.
+- The voice-only preview has deployment-scoped loopback backend and rate limiter endpoints, an isolated signing secret, and placeholder proxy and KV settings. Use **Speech voice → Michael or Heart → Preview voice**. Production chat, Render and Upstash are outside this preview. Model and asset requests are public static downloads. Generated text stays in the browser worker.
+- The preview homepage returned 200 and its backend configuration endpoint returned 503. Live config returned 200 and a dummy request carrying the revoked cookie name returned 403. `origin/main` is still `e0e014d` and `origin/recovery/varyn-redis` is still `f175776`. The new development branch and later recovery documentation are local. No Git-triggered deploy was made.
+- Voice checks passed in hosted Edge and Chrome with distinct model audio and matching first-line PCM signatures. Model failure, microphone coordination, persistence, and uninterrupted fixture text passed. The 83-test frontend suite, lint, and Next.js build passed. Desktop and mobile listening approval remains open.
 - Follow [Varyn Voice Consistency](VARYN_VOICE_CONSISTENCY.md) for the implementation, browser evidence, hosted audition and production approval gate. Upstash inactivity policy, Stooq and infrastructure cleanup remain under Final manual production acceptance above.
