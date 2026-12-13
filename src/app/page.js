@@ -152,7 +152,6 @@ export default function Home() {
     heartbeat: "Starting",
     data: "Connecting",
   });
-  const [voiceSupported, setVoiceSupported] = useState(true);
   const [voiceError, setVoiceError] = useState("");
   const [voiceMode, setVoiceMode] = useState("push-to-talk");
   const [heartbeatState, setHeartbeatState] = useState({
@@ -838,7 +837,6 @@ export default function Home() {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
     if (!SpeechRecognition) {
-      setVoiceSupported(false);
       setVoiceError("Voice recognition is not supported in this browser. Use Chrome or Edge, or type a command.");
       addLog({ type: "error", label: "Voice recognition unsupported" });
       return null;
@@ -1951,29 +1949,31 @@ export default function Home() {
             </details>
           </div>
           <div className="voice-output">
-            <label htmlFor="varyn-voice-mode">Speech mode</label>
-            <select id="varyn-voice-mode" disabled={!voicePreferencesReady} value={voiceModeOutput} onChange={(event) => changeOutputMode(event.target.value)}>
-              <option value="fast">Fast Voice</option>
-              <option value="neural">Neural Voice</option>
-              <option value="off">Off</option>
-            </select>
+            <div className="voice-field">
+              <label htmlFor="varyn-voice-mode">Speech mode</label>
+              <select id="varyn-voice-mode" disabled={!voicePreferencesReady} value={voiceModeOutput} onChange={(event) => changeOutputMode(event.target.value)}>
+                <option value="fast">Fast Voice</option>
+                <option value="neural">Neural Voice</option>
+                <option value="off">Off</option>
+              </select>
+            </div>
             {voiceModeOutput === "fast" && (
-              <>
+              <div className="voice-field">
                 <label htmlFor="varyn-native-voice">American English voice</label>
                 <select id="varyn-native-voice" value={nativeChoice || (selectedNativeVoice ? nativeVoiceKey(selectedNativeVoice) : "")} onChange={(event) => changeNativeVoice(event.target.value)}>
                   <option value="" disabled>Select a voice</option>
                   {nativeChoice && !selectedNativeVoice && <option value={nativeChoice} disabled>Saved voice unavailable</option>}
                   {nativeVoices.map((voice) => <option key={nativeVoiceKey(voice)} value={nativeVoiceKey(voice)}>{voice.name} · {voice.localService ? "On device" : "Remote"}</option>)}
                 </select>
-              </>
+              </div>
             )}
             {voiceModeOutput === "neural" && (
-              <>
+              <div className="voice-field">
                 <label htmlFor="varyn-voice-profile">Neural voice</label>
                 <select id="varyn-voice-profile" value={voiceProfile} onChange={(event) => changeVoiceProfile(event.target.value)}>
                   {Object.entries(VOICE_PROFILES).map(([id, profile]) => <option key={id} value={id}>{profile.label}</option>)}
                 </select>
-              </>
+              </div>
             )}
             {voiceModeOutput !== "off" && (
               <button className="control-button" type="button" disabled={!voicePreferencesReady || voiceOutputBusy || (voiceModeOutput === "fast" ? !selectedNativeVoice : !voicePlaybackSupported)} onClick={previewVoice}>
@@ -1992,10 +1992,8 @@ export default function Home() {
                     : "Runs on this device. First use may download about 117 MB." )}
             </span>
           </div>
-          {!voiceSupported && <p>{voiceError}</p>}
+          {voiceError && <p className="voice-error" role="alert">{voiceError}</p>}
         </form>
-
-        {voiceError && <div className="voice-error">{voiceError}</div>}
       </section>
     </main>
   );
