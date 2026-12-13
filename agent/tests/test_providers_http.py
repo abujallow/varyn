@@ -224,6 +224,30 @@ class CallOpenRouterStreamTests(unittest.TestCase):
         self.assertTrue(call.native)
         self.assertEqual(call.id, "call-1")
 
+    def test_keepalive_and_hidden_reasoning_do_not_extend_first_output_deadline(self):
+        lines = [
+            b": OPENROUTER PROCESSING",
+            b'data: {"choices":[{"delta":{"reasoning":"thinking"}}]}',
+            b": OPENROUTER PROCESSING",
+        ]
+        with patch.object(providers.time, "monotonic", side_effect=[0, 1, 4, 5]):
+            with self.assertRaises(providers.ProviderRequestError) as ctx:
+                self._run(lines)
+        self.assertEqual(ctx.exception.failure_kind, "first_output_deadline")
+        self.assertEqual(ctx.exception.status_code, 408)
+
+    def test_sse_quota_error_is_distinct_from_an_empty_success(self):
+        lines = sse_lines({"error": {"code": 429, "metadata": {"limit_source": "openrouter_free_tier_per_day"}}})
+        with self.assertRaises(providers.ProviderRequestError) as ctx:
+            self._run(lines)
+        self.assertEqual(ctx.exception.status_code, 429)
+        self.assertEqual(ctx.exception.failure_kind, "account_quota")
+
+    def test_truncated_stream_does_not_report_success(self):
+        with self.assertRaises(providers.ProviderRequestError) as ctx:
+            self._run([b'data: {"choices":[{"delta":{"content":"Partial response"}}]}'])
+        self.assertEqual(ctx.exception.failure_kind, "incomplete_stream")
+
     def test_empty_content_and_no_tool_calls_raises(self):
         lines = sse_lines({"model": "model-a", "choices": [{"delta": {}}]})
         with self.assertRaises(providers.ProviderRequestError):

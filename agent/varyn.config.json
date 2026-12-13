@@ -14,16 +14,17 @@
     "frontend_port": 3200
   },
   "provider": {
-    "primary_model": "openrouter/free",
+    "primary_model": "meta/muse-ember-1.1:free",
     "model_chain": [
+      "meta/muse-ember-1.1:free",
       "openrouter/free"
     ],
     "fallback_model": "openrouter/free",
     "timeout_seconds": 8,
-    "retries_per_model": 1,
+    "retries_per_model": 0,
     "backoff_seconds": 0.35,
-    "max_attempts_total": 5,
-    "max_total_seconds": 42,
+    "max_attempts_total": 2,
+    "max_total_seconds": 24,
     "catalog_timeout_seconds": 4,
     "catalog_cache_seconds": 86400,
     "max_agent_steps": 5

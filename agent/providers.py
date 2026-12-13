@@ -49,9 +49,10 @@ class ProviderResult:
 
 
 class ProviderRequestError(RuntimeError):
-    def __init__(self, message: str, status_code: int | None = None) -> None:
+    def __init__(self, message: str, status_code: int | None = None, *, failure_kind: str | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.failure_kind = failure_kind
 
 
 MODEL_CATALOG_URL = "https://openrouter.ai/api/v1/models"
@@ -204,6 +205,7 @@ def stream_complete(messages: list[dict], tools: list[dict] | None = None):
         total_attempts = 0
         previous_model = skipped[-1][0] if skipped and models else None
         previous_reason = skipped[-1][1] if skipped and models else None
+        stop_chain = False
         for model_index, model in enumerate(models):
             if previous_model:
                 audit_provider_failover(previous_model, model, previous_reason or "request_failed")
@@ -221,6 +223,7 @@ def stream_complete(messages: list[dict], tools: list[dict] | None = None):
                         model,
                         tools,
                         timeout=request_timeout(request_started, len(models) - model_index),
+                        deadline=request_started + PROVIDER_MAX_TOTAL_SECONDS,
                     ):
                         if event["type"] == "token":
                             emitted_content = True
@@ -254,6 +257,8 @@ def stream_complete(messages: list[dict], tools: list[dict] | None = None):
                         total_attempts,
                         max(0, model_index) + len(skipped),
                         type(exc).__name__,
+                        http_status=exc.status_code,
+                        failure_kind=exc.failure_kind,
                     )
                     errors.append(f"{model}: {exc}")
                     if emitted_content:
@@ -268,7 +273,8 @@ def stream_complete(messages: list[dict], tools: list[dict] | None = None):
                             ),
                         }
                         return
-                    transient = exc.status_code in TRANSIENT_STATUS_CODES
+                    stop_chain = exc.status_code in {401, 402, 403} or exc.failure_kind == "account_quota"
+                    transient = exc.status_code in TRANSIENT_STATUS_CODES and exc.status_code != 429
                     if (
                         not transient
                         or attempt >= PROVIDER_RETRIES
@@ -281,6 +287,8 @@ def stream_complete(messages: list[dict], tools: list[dict] | None = None):
                     ):
                         break
                     bounded_backoff(request_started, attempt)
+            if stop_chain:
+                break
             previous_model = model
             previous_reason = compact_failure_reason(errors[-1] if errors else "request failed")
 
@@ -303,6 +311,9 @@ def audit_model_request(
     total_attempt: int,
     failover_count: int,
     error_type: str | None = None,
+    *,
+    http_status: int | None = None,
+    failure_kind: str | None = None,
 ) -> None:
     get_audit_logger().log(
         "model_request",
@@ -319,6 +330,8 @@ def audit_model_request(
             "failover_count": failover_count,
             "latency_ms": round((time.monotonic() - started) * 1000, 2),
             "error_type": error_type,
+            "http_status": http_status,
+            "failure_kind": failure_kind,
         },
     )
 
@@ -463,8 +476,26 @@ def set_last_served(requested_model: str | None, served_model: str | None, failo
         _LAST_FAILOVER_COUNT = failover_count
 
 
+def openrouter_stream_error(error, *, status: int | None = None) -> ProviderRequestError:
+    error = error if isinstance(error, dict) else {}
+    code = error.get("code")
+    if status is None:
+        status = int(code) if str(code).isdigit() and 400 <= int(code) <= 599 else 502
+    metadata = error.get("metadata")
+    source = metadata.get("limit_source") if isinstance(metadata, dict) else None
+    if isinstance(source, str) and (source.startswith("openrouter_free_tier_") or source in {
+        "openrouter_key_limit", "openrouter_credits", "openrouter_in_flight_budget",
+    }):
+        kind = "account_quota"
+    elif source == "upstream_provider_shared_pool":
+        kind = "shared_provider_quota"
+    else:
+        kind = "provider_http" if status != 502 else "provider_stream_error"
+    return ProviderRequestError(f"HTTP {status} from provider.", status, failure_kind=kind)
+
+
 def call_openrouter_stream(
-    messages: list[dict], model: str, tools: list[dict] | None, *, timeout: float
+    messages: list[dict], model: str, tools: list[dict] | None, *, timeout: float, deadline: float | None = None
 ):
     payload: dict = {
         "model": model,
@@ -495,14 +526,23 @@ def call_openrouter_stream(
     tool_parts: dict[int, dict] = {}
     actual_model = model
 
+    first_output_deadline = time.monotonic() + timeout
+    complete = False
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             for raw_line in response:
+                now = time.monotonic()
+                if deadline is not None and now >= deadline:
+                    raise ProviderRequestError("Provider stream exceeded its time budget.", 408, failure_kind="stream_deadline")
+                # Router keepalive comments and hidden reasoning do not count as a reply.
+                if not content_parts and not tool_parts and now >= first_output_deadline:
+                    raise ProviderRequestError("Provider did not start its reply in time.", 408, failure_kind="first_output_deadline")
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data:"):
                     continue
                 data_text = line[5:].strip()
                 if data_text == "[DONE]":
+                    complete = True
                     break
                 try:
                     data = json.loads(data_text)
@@ -511,7 +551,14 @@ def call_openrouter_stream(
 
                 actual_model = data.get("model") or actual_model
                 choices = data.get("choices") or []
-                delta = choices[0].get("delta", {}) if choices else {}
+                choice = choices[0] if choices else {}
+                finish = choice.get("finish_reason")
+                error = data.get("error") or choice.get("error")
+                if error or finish == "error":
+                    raise openrouter_stream_error(error)
+                if finish:
+                    complete = True
+                delta = choice.get("delta") or {}
                 raw_content = delta.get("content")
                 if isinstance(raw_content, str):
                     content = raw_content
@@ -523,7 +570,7 @@ def call_openrouter_stream(
                     )
                 else:
                     content = ""
-                if content:
+                if content and (content.strip() or content_parts):
                     content_parts.append(content)
                     yield {"type": "token", "text": content}
 
@@ -541,13 +588,22 @@ def call_openrouter_stream(
                     if function.get("arguments"):
                         part["arguments"] += function["arguments"]
     except urllib.error.HTTPError as exc:
-        raise ProviderRequestError(
-            f"HTTP {exc.code} from provider.", status_code=exc.code
-        ) from exc
+        error = None
+        if exc.fp is not None:
+            try:
+                error = json.loads(exc.read(8192)).get("error")
+            except (ValueError, OSError, AttributeError):
+                pass
+        raise openrouter_stream_error(error, status=exc.code) from exc
     except urllib.error.URLError as exc:
-        raise ProviderRequestError("Provider connection failed.") from exc
+        if isinstance(exc.reason, TimeoutError):
+            raise ProviderRequestError("Provider connection timed out.", 408, failure_kind="socket_timeout") from exc
+        raise ProviderRequestError("Provider connection failed.", 502, failure_kind="connection") from exc
     except TimeoutError as exc:
-        raise ProviderRequestError("Provider request timed out.", status_code=408) from exc
+        raise ProviderRequestError("Provider request timed out.", 408, failure_kind="socket_timeout") from exc
+
+    if not complete:
+        raise ProviderRequestError("Provider closed an incomplete stream.", 502, failure_kind="incomplete_stream")
 
     raw_calls = [
         {
@@ -567,7 +623,7 @@ def call_openrouter_stream(
     tool_calls = native_calls or structured_calls
 
     if not content and not tool_calls:
-        raise ProviderRequestError("Provider stream returned neither text nor a tool request.")
+        raise ProviderRequestError("Provider stream returned neither text nor a tool request.", 502, failure_kind="empty_stream")
 
     yield {
         "type": "complete",

@@ -979,6 +979,8 @@ def confirmation_result(confirmation: dict, events: list[dict]) -> AgentResult:
 
 def provider_event_label(result: ProviderResult) -> str:
     if result.provider == "openrouter":
+        if result.error:
+            return result.status
         model = result.model or OPENROUTER_MODEL
         return f"OpenRouter response received ({model})"
     if result.provider == "local":
