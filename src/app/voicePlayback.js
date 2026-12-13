@@ -47,6 +47,13 @@ export function completedSpeechPrefix(text) {
   return safe.slice(0, end);
 }
 
+export function remainingSpeechText(text, committed, final) {
+  const prefix = final ? committed.trimEnd() : committed;
+  const remaining = text.slice(prefix.length);
+  if (final && (!text.startsWith(prefix) || (prefix && /^\S/.test(remaining)))) return null;
+  return remaining;
+}
+
 export function createSpeechFeed() {
   let controller;
   const parts = new ReadableStream({

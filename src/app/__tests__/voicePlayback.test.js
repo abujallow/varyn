@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allowsVoicePreload, completedSpeechPrefix, createSpeechFeed, prepareVoiceParts, supportsVoicePlayback } from "../voicePlayback";
+import { allowsVoicePreload, completedSpeechPrefix, createSpeechFeed, prepareVoiceParts, remainingSpeechText, supportsVoicePlayback } from "../voicePlayback";
 import { readVoiceProfile, VOICE_PROFILES } from "../voiceProfiles";
 
 describe("Voice 2.0", () => {
@@ -9,6 +9,13 @@ describe("Voice 2.0", () => {
     expect(completedSpeechPrefix("We spoke to Dr. ")).toBe("");
     expect(completedSpeechPrefix("Rates rose to 4.25%. Next")).toBe("Rates rose to 4.25%. ");
     expect(completedSpeechPrefix("Here is the answer. ```This stays unsaid. Ignore.")).toBe("Here is the answer. ");
+  });
+
+  it("keeps the spoken prefix when the final reply trims whitespace and stops on rewrites", () => {
+    expect(remainingSpeechText("Varyn is online.", "Varyn is online. ", true)).toBe("");
+    expect(remainingSpeechText("Varyn is online. Next sentence.", "Varyn is online. ", true)).toBe(" Next sentence.");
+    expect(remainingSpeechText("Varyn is offline.", "Varyn is online. ", true)).toBeNull();
+    expect(remainingSpeechText("It was 3.25 percent.", "It was 3. ", true)).toBeNull();
   });
 
   it("ignores sentences received after the playback queue is cancelled", async () => {

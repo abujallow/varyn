@@ -71,3 +71,23 @@ If frontend playback or chat regresses, restore the recovered frontend deploymen
 - Voice 2.1 starts model loading in eligible foreground sessions, retains the worker, queues complete streamed sentences, and records timing locally through the browser Performance API. Data Saver, reduced-data hints, slow links, lower-resource devices and Off skip background loading. The pinned model and voice weights use their existing browser caches. Versioned runtime assets add immutable caching.
 - Same-machine Edge fixture baseline was 16.80 seconds to first audio on a cold first turn, 8.64 seconds on repeat and 8.57 seconds after refresh. The Voice 2.1 prototype with idle preload measured 4.87 seconds on the first warmed turn and 4.90 seconds after refresh. The timestamp and waveform measurements use browser instrumentation. The test fixture and production reports are distinct.
 - WebGPU was tried with the same pinned q8 weights and Heart profile. The test browser exposed a hardware adapter, but ORT assigned some nodes to CPU. GPU synthesis took 4.82 seconds versus about 4.15 seconds for WASM in the comparable warmed fixture. Its rounded waveform checksum also differed. Keep WASM as the verified playback path.
+
+### Voice 2.1 benchmarks and release boundaries
+
+The browser tests used the real Heart model and identical text, “Varyn is online,” plus a controlled SSE fixture for a repeatable backend schedule. Times are seconds from sending a turn to starting the first Web Audio buffer. Chrome ran the versioned-runtime build. The Edge prototype used the same streaming and preload behavior before immutable runtime caching. One prototype repeat was intentionally interrupted. Its previous render was still finishing on the reused worker.
+
+| Visitor scenario | Voice 2.0 Edge | Voice 2.1 result |
+| --- | ---: | ---: |
+| First turn | 16.80 cold | 4.87 Edge, 5.34 Chrome after idle preload |
+| Repeat | 8.64 | 4.74 Chrome after a completed turn, 6.99 Edge after interruption |
+| Refresh and returning visit | 8.57 | 4.90 Edge, 5.41 Chrome after idle preload |
+
+On warmed desktop Chrome the first complete sentence reached playback in **4.04–4.70 seconds**. The first 24 kHz Heart sample matched Voice 2.0 across the measured WASM runs. Edge's cold prewarm took 16.47 seconds from navigation, including 8.81 seconds reading/downloading the model asset, 1.88 seconds initializing after that asset became available, and 3.44 seconds of silent inference warmup. After refresh the model asset took 0.08 seconds from storage, with no model CDN request. Initialization took 1.05 seconds, warmup 2.99 seconds, and the readiness indicator settled 5.80 seconds after navigation. These are pre-request startup costs, separate from the turn timings in the table.
+
+Pixel 7 Chrome emulation produced the same waveform using the slower SSE fixture. First speakable text arrived at 0.72 seconds, audio at 4.69 seconds, and the final event came later. Browser regression checks confirmed that Off and Save Data skip idle loading, preview still works after an explicit gesture on Save Data, text continues with Off, and Stop speaking cancels the streamed queue and resumes open mic without speaking the late suffix. Those control checks used browser fixtures. Physical phones remain unverified.
+
+One protected local request traversed the existing preview Cloudflare limiter, isolated FastAPI, the live OpenRouter free route, and Kokoro. Browser response headers took 0.54 seconds, first token 25.51 seconds, and the final event 25.54 seconds. First actual audio started at 34.44 seconds. The 4.05-second spoken segment took 8.93 seconds to synthesize. This observed upstream delay and longer generation are why the fixture speedup does not imply the same conversational latency on every turn. In DevTools, inspect `performance.getEntriesByType("measure").filter(({ name }) => name.startsWith("varyn:voice:"))` for local breakdowns. Measurements hold no chat text and are not transmitted.
+
+The 1–3 second target was not reached on the test machine. WebGPU took 4.82 seconds for the short sample, compared with about 4.15 seconds in the warmed Edge WASM run, and changed the rounded PCM checksum. The hosted preview uses the established WASM path. Production keeps Voice 2.0 pending approval.
+
+A separate four-thread WASM diagnostic preserved the short sample checksum and took 3.61–3.98 seconds, compared with 4.15 seconds in the warmed single-thread Edge run. That diagnostic required changing the page's cross-origin isolation headers. The measured gain did not justify imposing those headers on Varyn's dashboard.

@@ -5,7 +5,7 @@ import { flushSync } from "react-dom";
 import { Maximize2, Minimize2, MoreHorizontal } from "lucide-react";
 import {
   allowsVoicePreload, completedSpeechPrefix, createSpeechFeed, createVoicePlayer,
-  measureVoice, prepareVoiceParts, supportsVoicePlayback,
+  measureVoice, prepareVoiceParts, remainingSpeechText, supportsVoicePlayback,
 } from "./voicePlayback";
 import { DEFAULT_VOICE_PROFILE, readVoiceProfile, VOICE_PREFERENCE_KEY, VOICE_PREVIEW, VOICE_PROFILES } from "./voiceProfiles";
 import { buildMarketTickerItems, formatMarketTimestamp } from "./marketTicker";
@@ -526,13 +526,14 @@ export default function Home() {
 
       function queueSpeech(text, final = false) {
         if (!audioUnlocked || speechRunRef.current !== speechIntent) return;
-        if (final && !text.startsWith(queuedText)) {
+        text = text.trimStart();
+        const remainder = remainingSpeechText(text, queuedText, final);
+        if (remainder === null) {
           activeSpeech?.close();
           if (audioStarted) cancelSpeech("Speech stopped after reply changed");
           audioStarted = false;
           return;
         }
-        const remainder = text.slice(queuedText.length);
         const prefix = final ? remainder : completedSpeechPrefix(remainder);
         if (prefix) {
           queuedText += prefix;
