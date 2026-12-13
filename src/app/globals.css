@@ -1872,6 +1872,10 @@ input:focus-visible {
     overflow-y: auto;
   }
 
+  .live-stage:fullscreen .top-command-bar {
+    z-index: 3;
+  }
+
   .command-deck {
     grid-template-columns: minmax(0, 1fr);
     padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
