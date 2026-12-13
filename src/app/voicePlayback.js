@@ -14,11 +14,13 @@ export function prepareVoiceParts(text, paragraphPause) {
       match.replace(ticker, pronounce(ticker.replace(".", " "))).replace(/^\$/, "")
     ));
   return splitForSpeech(normalized.replace(/```[\s\S]*?```/g, " "), paragraphPause).flatMap(({ sentences, pauseAfterMs }) => {
-    const spoken = sentences.map((sentence) => {
+    const chunks = sentences.flatMap((sentence) => {
       const content = sanitizeForSpeech(sentence);
-      return content ? content + (sentence.trim().match(/[.!?]$/)?.[0] || ".") : "";
-    }).filter(Boolean).join(" ");
-    const chunks = spoken.match(new RegExp(`.{1,${MAX_CHUNK_LENGTH}}(?:\\s|$)|\\S+`, "g")) || [];
+      if (!content) return [];
+      const ending = sentence.trim().match(/[.!?]$/)?.[0] || ".";
+      const parts = content.match(new RegExp(`.{1,${MAX_CHUNK_LENGTH}}(?:\\s|$)|\\S+`, "g")) || [];
+      return parts.map((part, index) => part.trim() + (index === parts.length - 1 ? ending : ","));
+    });
     return chunks.map((chunk, index) => ({
       text: chunk.trim(),
       pauseAfterMs: index === chunks.length - 1 ? pauseAfterMs : 0,
@@ -69,6 +71,36 @@ export function createVoicePlayer() {
     worker?.postMessage({ run: ++nextId });
   }
 
+  function render(part, profile, run, signal) {
+    const id = ++nextId;
+    return waitForAbortable(signal, (resolve, reject) => {
+      const currentWorker = worker;
+      const onMessage = ({ data }) => {
+        if (data.id !== id) return;
+        if (data.error || !data.audio?.length) reject(new Error("The selected voice could not load or generate audio. Try Preview voice again."));
+        else resolve(data);
+      };
+      const onError = () => {
+        currentWorker.terminate();
+        worker = undefined;
+        reject(new Error("The voice engine is unavailable in this browser."));
+      };
+      const timer = setTimeout(() => {
+        currentWorker.terminate();
+        worker = undefined;
+        reject(new Error("The voice engine timed out. Try Preview voice again."));
+      }, MODEL_TIMEOUT_MS);
+      currentWorker.addEventListener("message", onMessage);
+      currentWorker.addEventListener("error", onError);
+      currentWorker.postMessage({ id, run, text: part.text, profile });
+      return () => {
+        clearTimeout(timer);
+        currentWorker.removeEventListener("message", onMessage);
+        currentWorker.removeEventListener("error", onError);
+      };
+    }).then((data) => ({ data }), (error) => ({ error }));
+  }
+
   async function play(parts, profile, onState) {
     cancel();
     if (!context) throw new Error("Audio unavailable. Select Preview voice to enable it.");
@@ -79,36 +111,15 @@ export function createVoicePlayer() {
 
     try {
       worker ??= new Worker("/voice-engine/worker.js", { type: "module" });
-      for (const part of parts) {
-        const id = ++nextId;
+      let pending = render(parts[0], profile, run, signal);
+      for (const [index, part] of parts.entries()) {
         onState("preparing");
-        const { audio, sampleRate } = await waitForAbortable(signal, (resolve, reject) => {
-          const currentWorker = worker;
-          const onMessage = ({ data }) => {
-            if (data.id !== id) return;
-            if (data.error || !data.audio?.length) reject(new Error("The selected voice could not load or generate audio. Try Preview voice again."));
-            else resolve(data);
-          };
-          const onError = () => {
-            currentWorker.terminate();
-            worker = undefined;
-            reject(new Error("The voice engine is unavailable in this browser."));
-          };
-          const timer = setTimeout(() => {
-            currentWorker.terminate();
-            worker = undefined;
-            reject(new Error("The voice engine timed out. Try Preview voice again."));
-          }, MODEL_TIMEOUT_MS);
-          currentWorker.addEventListener("message", onMessage);
-          currentWorker.addEventListener("error", onError);
-          currentWorker.postMessage({ id, run, text: part.text, profile });
-          return () => {
-            clearTimeout(timer);
-            currentWorker.removeEventListener("message", onMessage);
-            currentWorker.removeEventListener("error", onError);
-          };
-        });
+        const { data, error } = await pending;
+        signal.throwIfAborted();
+        if (error) throw error;
+        const { audio, sampleRate } = data;
         if (context.state !== "running") throw new Error("Audio playback is blocked. Select Preview voice to enable it.");
+        if (parts[index + 1]) pending = render(parts[index + 1], profile, run, signal);
         const buffer = context.createBuffer(1, audio.length, sampleRate);
         buffer.copyToChannel(audio, 0);
         await waitForAbortable(signal, (resolve) => {
@@ -130,7 +141,7 @@ export function createVoicePlayer() {
         });
       }
     } finally {
-      if (active === controller) active = undefined;
+      if (active === controller) cancel();
     }
   }
 

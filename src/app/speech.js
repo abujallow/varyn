@@ -28,7 +28,7 @@ export function splitForSpeech(text, paragraphPauseMs = 170) {
   return paragraphs.map((paragraph, paragraphIndex) => {
     const sentences = segmenter
       ? [...segmenter.segment(paragraph)].map(({ segment }) => segment.trim()).filter(Boolean)
-      : (paragraph.match(/[^.!?]+(?:[.!?]+|$)/g) || [paragraph]).map((part) => part.trim()).filter(Boolean);
+      : [paragraph];
     return {
       text: paragraph,
       sentences,

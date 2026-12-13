@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { copyFile, readFile, readdir } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir } from "node:fs/promises";
 
 const revision = "1939ad2a8e416c0acfeecc08a694d14ef25f2231";
 const output = "public/voice-engine";
@@ -31,3 +31,9 @@ for (const file of await readdir(runtime)) {
   if (/^ort-.*\.(mjs|wasm)$/.test(file)) await copyFile(`${runtime}/${file}`, `${output}/${file}`);
 }
 
+await mkdir(`${output}/licenses`, { recursive: true });
+await Promise.all([
+  copyFile("node_modules/kokoro-js/LICENSE", `${output}/licenses/kokoro.txt`),
+  copyFile(`${runtime}/../LICENSE`, `${output}/licenses/transformers.txt`),
+  copyFile("scripts/voice-licenses/onnxruntime.txt", `${output}/licenses/onnxruntime.txt`),
+]);

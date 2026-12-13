@@ -178,6 +178,7 @@ export default function Home() {
     updatedAt: null,
   });
   const [voiceProfile, setVoiceProfile] = useState("");
+  const [voicePreferencesReady, setVoicePreferencesReady] = useState(false);
   const [voiceOutputStatus, setVoiceOutputStatus] = useState("");
   const [voiceOutputBusy, setVoiceOutputBusy] = useState(false);
 
@@ -379,6 +380,7 @@ export default function Home() {
     setVoiceOutputBusy(true);
     setSpeaking(false);
     pauseForSpeechRef.current = true;
+    window.clearTimeout(silenceTimerRef.current);
     window.clearTimeout(recognitionRestartTimerRef.current);
     if (recognitionActiveRef.current || recognitionStartPendingRef.current) {
       submitOnEndRef.current = false;
@@ -418,6 +420,7 @@ export default function Home() {
     } catch {
       // Storage can be disabled. The default remains text-only.
     }
+    setVoicePreferencesReady(true);
   }, []);
 
   const changeVoiceProfile = (value) => {
@@ -426,6 +429,7 @@ export default function Home() {
       cancelSpeech();
       if (openMicEnabledRef.current) restartRecognition("open-mic");
     }
+    if (!profile) voicePlayerRef.current?.dispose();
     voiceProfileRef.current = profile;
     setVoiceProfile(profile);
     setVoiceOutputStatus("");
@@ -1787,7 +1791,7 @@ export default function Home() {
           </div>
           <div className="voice-output">
             <label htmlFor="varyn-voice-profile">Speech voice</label>
-            <select id="varyn-voice-profile" value={voiceProfile} onChange={(event) => changeVoiceProfile(event.target.value)}>
+            <select id="varyn-voice-profile" disabled={!voicePreferencesReady} value={voiceProfile} onChange={(event) => changeVoiceProfile(event.target.value)}>
               <option value="">Off</option>
               {Object.entries(VOICE_PROFILES).map(([id, profile]) => <option key={id} value={id}>{profile.label}</option>)}
             </select>
