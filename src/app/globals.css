@@ -2023,9 +2023,8 @@ input:focus-visible {
     flex-basis: 100%;
   }
 
-  .secondary-actions-menu {
-    left: 0;
-    right: 0;
+  .secondary-actions {
+    margin-inline-start: auto;
   }
 }
 
