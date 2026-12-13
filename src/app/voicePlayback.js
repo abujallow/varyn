@@ -87,7 +87,7 @@ export function measureVoice(name, start, end = performance.now()) {
   performance.measure(`varyn:voice:${name}`, { start, end });
 }
 
-function waitForAbortable(signal, start) {
+export function waitForAbortable(signal, start) {
   return new Promise((resolve, reject) => {
     let cleanup;
     const finish = (callback, value) => {
