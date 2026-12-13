@@ -3,7 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Maximize2, Minimize2, MoreHorizontal } from "lucide-react";
-import { createVoicePlayer, prepareVoiceParts, supportsVoicePlayback } from "./voicePlayback";
+import {
+  allowsVoicePreload, completedSpeechPrefix, createSpeechFeed, createVoicePlayer,
+  measureVoice, prepareVoiceParts, supportsVoicePlayback,
+} from "./voicePlayback";
 import { DEFAULT_VOICE_PROFILE, readVoiceProfile, VOICE_PREFERENCE_KEY, VOICE_PREVIEW, VOICE_PROFILES } from "./voiceProfiles";
 import { buildMarketTickerItems, formatMarketTimestamp } from "./marketTicker";
 import { backendLabel, providerLabels } from "./systemHealth";
@@ -181,6 +184,7 @@ export default function Home() {
   const [voicePlaybackSupported, setVoicePlaybackSupported] = useState(true);
   const [voicePreferencesReady, setVoicePreferencesReady] = useState(false);
   const [voiceOutputStatus, setVoiceOutputStatus] = useState("");
+  const [voiceReadiness, setVoiceReadiness] = useState(null);
   const [voiceOutputBusy, setVoiceOutputBusy] = useState(false);
 
   const fileInputRef = useRef(null);
@@ -358,17 +362,24 @@ export default function Home() {
     }
   }, [addLog]);
 
-  const unlockVoice = useCallback(() => {
-    if (!voiceProfileRef.current) return false;
-    voicePlayerRef.current ??= createVoicePlayer();
-    return voicePlayerRef.current.unlock();
+  const getVoicePlayer = useCallback(() => {
+    voicePlayerRef.current ??= createVoicePlayer((profile, state) => {
+      if (!profile || profile === voiceProfileRef.current) setVoiceReadiness({ profile, state });
+    });
+    return voicePlayerRef.current;
   }, []);
 
-  const speak = useCallback((text) => {
+  const unlockVoice = useCallback(() => (
+    Boolean(voiceProfileRef.current && getVoicePlayer().unlock())
+  ), [getVoicePlayer]);
+
+  const speak = useCallback((textOrParts, timings) => {
     const profile = voiceProfileRef.current;
     if (!profile || !supportsVoicePlayback(window)) return false;
-    const parts = prepareVoiceParts(text, paragraphPauseRef.current);
-    if (!parts.length) return false;
+    const parts = typeof textOrParts === "string"
+      ? prepareVoiceParts(textOrParts, paragraphPauseRef.current)
+      : textOrParts;
+    if (Array.isArray(parts) && !parts.length) return false;
 
     const runId = ++speechRunRef.current;
     const player = voicePlayerRef.current;
@@ -389,8 +400,15 @@ export default function Home() {
       recognitionRef.current?.abort();
     }
 
+    let startedAudio = false;
     player.play(parts, profile, (phase) => {
       if (runId !== speechRunRef.current) return;
+      if (phase === "speaking" && timings && !startedAudio) {
+        startedAudio = true;
+        const started = performance.now();
+        measureVoice("first-audio", timings.request, started);
+        if (timings.firstSpeakable) measureVoice("speakable-to-audio", timings.firstSpeakable, started);
+      }
       setSpeaking(phase === "speaking");
       setVoiceOutputStatus(phase === "speaking" ? "Speaking" : "Preparing voice…");
       setSystem((current) => ({ ...current, voice: phase === "speaking" ? "Speaking" : "Preparing voice" }));
@@ -425,6 +443,21 @@ export default function Home() {
     setVoicePreferencesReady(true);
   }, []);
 
+  useEffect(() => {
+    if (!voicePreferencesReady || !voiceProfile || !voicePlaybackSupported) return;
+    const preload = () => {
+      if (voiceProfileRef.current === voiceProfile && allowsVoicePreload(window)) {
+        getVoicePlayer().warm(voiceProfile, true);
+      }
+    };
+    const timer = window.setTimeout(preload, 1500);
+    document.addEventListener("visibilitychange", preload);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", preload);
+    };
+  }, [getVoicePlayer, voicePlaybackSupported, voicePreferencesReady, voiceProfile]);
+
   const changeVoiceProfile = (value) => {
     const profile = readVoiceProfile(value);
     if (voiceOutputBusyRef.current) {
@@ -435,6 +468,7 @@ export default function Home() {
     voiceProfileRef.current = profile;
     setVoiceProfile(profile);
     setVoiceOutputStatus("");
+    setVoiceReadiness(null);
     try {
       window.localStorage.setItem(VOICE_PREFERENCE_KEY, profile);
     } catch {
@@ -476,7 +510,7 @@ export default function Home() {
         return;
       }
       lastCommandRef.current = { text: cleanInput, time: now };
-      if (audioUnlocked) voicePlayerRef.current?.warm();
+      if (audioUnlocked) voicePlayerRef.current?.warm(voiceProfileRef.current);
 
       setCommand("");
       setMemoArtifacts([]);
@@ -485,6 +519,38 @@ export default function Home() {
       setProcessing(true);
       setStatus("Thinking");
       let audioStarted = false;
+      let speechIntent = ++speechRunRef.current;
+      let activeSpeech;
+      let queuedText = "";
+      const timings = { request: performance.now() };
+
+      function queueSpeech(text, final = false) {
+        if (!audioUnlocked || speechRunRef.current !== speechIntent) return;
+        if (final && !text.startsWith(queuedText)) {
+          activeSpeech?.close();
+          if (audioStarted) cancelSpeech("Speech stopped after reply changed");
+          audioStarted = false;
+          return;
+        }
+        const remainder = text.slice(queuedText.length);
+        const prefix = final ? remainder : completedSpeechPrefix(remainder);
+        if (prefix) {
+          queuedText += prefix;
+          const parts = prepareVoiceParts(prefix, paragraphPauseRef.current);
+          if (parts.length) {
+            if (!final && /\n\s*\n\s*$/.test(prefix)) parts.at(-1).pauseAfterMs = paragraphPauseRef.current;
+            if (!activeSpeech) {
+              timings.firstSpeakable = performance.now();
+              measureVoice("first-speakable", timings.request, timings.firstSpeakable);
+              activeSpeech = createSpeechFeed();
+              audioStarted = speak(activeSpeech.parts, timings);
+              speechIntent = speechRunRef.current;
+            }
+            activeSpeech.push(parts);
+          }
+        }
+        if (final) activeSpeech?.close();
+      }
       setSystem((current) => ({ ...current, agent: "Thinking" }));
       setAgentReply("Consulting the local Varyn agent...");
       addLog({ type: "user", label: `Command received: ${cleanInput.slice(0, 48)}` });
@@ -502,6 +568,7 @@ export default function Home() {
           }),
         });
 
+        measureVoice("backend-headers", timings.request);
         const contentType = response.headers.get("content-type") || "";
         if (contentType.includes("application/json")) {
           const data = await response.json().catch(() => ({}));
@@ -556,14 +623,17 @@ export default function Home() {
             if (!receivedFirstToken) {
               streamedReply = "";
               receivedFirstToken = true;
+              measureVoice("first-token", timings.request);
               setStatus("Responding");
             }
             streamedReply += payload.text || "";
             setAgentReply(streamedReply);
+            queueSpeech(streamedReply);
           } else if (eventName === "activity") {
             addLog({ type: payload.type, label: payload.label });
           } else if (eventName === "result") {
             data = payload;
+            measureVoice("stream-complete", timings.request);
           } else if (eventName === "error") {
             throw new Error(payload.error || "Varyn stream failed.");
           }
@@ -606,7 +676,7 @@ export default function Home() {
         if (hasAnalysis) {
           addLog({ type: "risk", label: "Structured risk panel generated" });
         }
-        if (data.reply || data.spoken) audioStarted = speak(data.reply || data.spoken);
+        queueSpeech(data.reply || data.spoken || streamedReply, true);
       } catch (error) {
         console.error("Varyn frontend error:", error);
         setActiveAnalysis(null);
@@ -614,8 +684,12 @@ export default function Home() {
         setStatus("Agent offline");
         setSystem((current) => ({ ...current, agent: "Offline" }));
         addLog({ type: "error", label: "Local agent unavailable" });
-        audioStarted = speak("I cannot reach the local Varyn agent yet. Start the Python agent backend, then try again.");
+        if (speechRunRef.current === speechIntent) {
+          cancelSpeech("Speech stopped");
+          audioStarted = audioUnlocked && speak("I cannot reach the local Varyn agent yet. Start the Python agent backend, then try again.");
+        }
       } finally {
+        activeSpeech?.close();
         setProcessing(false);
         if (!audioStarted && openMicEnabledRef.current && !voiceOutputBusyRef.current) {
           pauseForSpeechRef.current = false;
@@ -1804,7 +1878,11 @@ export default function Home() {
             <span role="status" className="voice-output-status">
               {!voicePlaybackSupported
                 ? "Speech playback is unavailable in this browser. Text chat is available."
-                : voiceOutputStatus || (voiceProfile ? "Runs on this device. First use downloads the voice model." : "Speech output is off.")}
+                : voiceOutputStatus || (voiceProfile
+                  ? voiceReadiness && (voiceReadiness.profile === voiceProfile || !voiceReadiness.profile)
+                    ? voiceReadiness.state === "Ready" ? "Voice ready" : voiceReadiness.state
+                    : "Voice starts on this device when needed."
+                  : "Speech output is off.")}
             </span>
           </div>
           {!voiceSupported && <p>{voiceError}</p>}

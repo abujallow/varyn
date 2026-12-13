@@ -1,8 +1,40 @@
 import { describe, expect, it } from "vitest";
-import { prepareVoiceParts, supportsVoicePlayback } from "../voicePlayback";
+import { allowsVoicePreload, completedSpeechPrefix, createSpeechFeed, prepareVoiceParts, supportsVoicePlayback } from "../voicePlayback";
 import { readVoiceProfile, VOICE_PROFILES } from "../voiceProfiles";
 
 describe("Voice 2.0", () => {
+  it("queues complete sentences without speaking partial decimals, abbreviations, or fenced code", () => {
+    expect(completedSpeechPrefix("Varyn is online. ")).toBe("Varyn is online. ");
+    expect(completedSpeechPrefix("Rates rose to 4.2")).toBe("");
+    expect(completedSpeechPrefix("We spoke to Dr. ")).toBe("");
+    expect(completedSpeechPrefix("Rates rose to 4.25%. Next")).toBe("Rates rose to 4.25%. ");
+    expect(completedSpeechPrefix("Here is the answer. ```This stays unsaid. Ignore.")).toBe("Here is the answer. ");
+  });
+
+  it("ignores sentences received after the playback queue is cancelled", async () => {
+    const feed = createSpeechFeed();
+    const reader = feed.parts.getReader();
+    const part = { text: "One.", pauseAfterMs: 0 };
+    feed.push([part]);
+    expect(await reader.read()).toEqual({ value: part, done: false });
+    await reader.cancel();
+    expect(() => feed.push([part])).not.toThrow();
+    expect(() => feed.close()).not.toThrow();
+  });
+
+  it("only preloads in a visible tab on a capable connection and device", () => {
+    const browser = {
+      AudioContext: class {}, Worker: class {}, WebAssembly: {},
+      document: { visibilityState: "visible" },
+      navigator: { connection: { effectiveType: "4g" }, deviceMemory: 8, hardwareConcurrency: 8 },
+    };
+    expect(allowsVoicePreload(browser)).toBe(true);
+    expect(allowsVoicePreload({ ...browser, document: { visibilityState: "hidden" } })).toBe(false);
+    expect(allowsVoicePreload({ ...browser, navigator: { connection: { saveData: true } } })).toBe(false);
+    expect(allowsVoicePreload({ ...browser, navigator: { connection: { effectiveType: "3g" } } })).toBe(false);
+    expect(allowsVoicePreload({ ...browser, navigator: { deviceMemory: 4 } })).toBe(false);
+  });
+
   it("defaults to Heart only when there is no saved choice", () => {
     expect(readVoiceProfile(null)).toBe("heart");
     expect(readVoiceProfile("")).toBe("");

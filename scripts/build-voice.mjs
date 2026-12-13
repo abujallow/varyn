@@ -4,6 +4,8 @@ import { copyFile, mkdir, readFile, readdir } from "node:fs/promises";
 const revision = "1939ad2a8e416c0acfeecc08a694d14ef25f2231";
 const output = "public/voice-engine";
 const runtime = "node_modules/@huggingface/transformers/dist";
+const { version: runtimeVersion } = JSON.parse(await readFile(`${runtime}/../package.json`, "utf8"));
+const runtimeOutput = `${output}/runtime/${runtimeVersion}`;
 
 await build({
   entryPoints: ["src/app/voice.worker.js"],
@@ -13,7 +15,7 @@ await build({
   alias: { phonemizer: "./src/app/voicePhonemizer.js" },
   format: "esm",
   minify: true,
-  define: { MODEL_REVISION: JSON.stringify(revision) },
+  define: { MODEL_REVISION: JSON.stringify(revision), RUNTIME_VERSION: JSON.stringify(runtimeVersion) },
   plugins: [{
     name: "pin-kokoro-voice-weights",
     setup(build) {
@@ -27,8 +29,9 @@ await build({
   }],
 });
 
+await mkdir(runtimeOutput, { recursive: true });
 for (const file of await readdir(runtime)) {
-  if (/^ort-.*\.(mjs|wasm)$/.test(file)) await copyFile(`${runtime}/${file}`, `${output}/${file}`);
+  if (/^ort-.*\.(mjs|wasm)$/.test(file)) await copyFile(`${runtime}/${file}`, `${runtimeOutput}/${file}`);
 }
 
 await mkdir(`${output}/licenses`, { recursive: true });
