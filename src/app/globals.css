@@ -714,6 +714,17 @@ input:focus-visible {
   width: var(--size);
 }
 
+@media (width > 1120px) {
+  .live-stage:not(:fullscreen) .vital-core {
+    container-type: size;
+  }
+
+  .live-stage:not(:fullscreen) .orbital-core {
+    /* Leave room for the state readout, waveform, and expanding pulse rings. */
+    --size: max(0px, min(450px, calc(100cqw - 1rem), calc((100cqh - 3.9rem) / 1.12)));
+  }
+}
+
 .orbit,
 .scan-line,
 .pulse-ring,
