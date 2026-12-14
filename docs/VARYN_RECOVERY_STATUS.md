@@ -191,3 +191,9 @@ December 13, 2026 Eastern. The owner approved the Fast Voice experience and the 
 ## December 14 operational stabilization
 
 Local branch `development/varyn-operational-stabilization` preserves the `0fa60d4` production frontend. The finance patch restores the Stooq import, adds optional keyed fallback, fixes failed ticker merges, reduces Yahoo request pressure, and preserves dated stale quotes. Isolated AAPL fallback passed, but live keyed Stooq and fresh authenticated production memory are pending. Monitoring, credential, deployment, and cleanup actions are gated on approval. [Operational findings, validation and approval gates](VARYN_OPERATIONS.md)
+
+### Owner operational verification
+
+The owner verified production Owner Access, OpenRouter reasoning and streaming, and a durable fact count of zero with no unavailable warning. The existing cron-job.org job is active on Render /health every ten minutes. Manual and scheduled runs returned HTTP 200, with 255 ms on the manual run. Failure, recovery, automatic-disable, and TLS notifications are enabled. Starting workspace usage was 7.23/750 hours and 10 MB/5 GB. Reuse the existing job. Financial release, twice-weekly memory checks, and cleanup remain separately gated. [Operations plan](VARYN_OPERATIONS.md)
+
+Financial release follow-up: one live Yahoo request served two local AAPL lookups through cache reuse. The selected December 11 close matched the eligible bar on December 14 before the US close. The deployed broader ticker reports zero constituents. CPython 3.11 manylinux wheel resolution passed from Windows. A native Render build and keyed live Stooq are still pending. Targeted market and heartbeat checks passed 18 tests. See the operations plan for the hidden-input Stooq verifier and release gates.

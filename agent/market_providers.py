@@ -41,6 +41,12 @@ class Provider:
                     retry_after = getattr(response, "headers", {}).get("Retry-After", "")
                     if retry_after.isdecimal():
                         delay = max(delay, int(retry_after))
+                    elif retry_after:
+                        try:
+                            retry_at = parsedate_to_datetime(retry_after)
+                            delay = max(delay, (retry_at - datetime.now(timezone.utc)).total_seconds())
+                        except (ValueError, TypeError, OverflowError):
+                            pass
                     self._retry_at = monotonic() + delay
                 raise
             self._failures = 0

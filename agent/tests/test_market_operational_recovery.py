@@ -107,3 +107,24 @@ def test_watchlist_outage_preserves_the_last_quote_without_refreshing_it():
     assert state["last_values"]["AAPL"] == {
         "price": 200, "price_date": "2026-12-11", "sampled_at": before, "stale": True,
     }
+
+def test_provider_backoff_honors_http_date():
+    provider = Provider("sample")
+    response = requests.Response()
+    response.status_code = 429
+    response.headers["Retry-After"] = "Mon, 14 Dec 2026 20:10:00 GMT"
+    with patch("market_providers.datetime") as clock, patch("market_providers.monotonic", return_value=100):
+        clock.now.return_value = datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc)
+        with pytest.raises(requests.HTTPError):
+            provider.request(lambda: response.raise_for_status())
+    with patch("market_providers.monotonic", return_value=699):
+        assert provider.cooling_down()
+    with patch("market_providers.monotonic", return_value=700):
+        assert provider.request(lambda: "fresh") == "fresh"
+
+
+def test_successful_batch_replaces_stale_quote():
+    snapshot = {"symbols": {"AAPL": {"price": 190, "price_date": "2026-12-10", "stale": True}}}
+    quote = {"price": 200, "price_date": "2026-12-11", "sampled_at": "2026-12-14T19:00:00+00:00", "stale": False}
+    result = merge_quote_batch(snapshot, {"symbols": {"AAPL": quote}}, {})
+    assert result["symbols"]["AAPL"] == {"symbol": "AAPL", "name": None, **quote}
