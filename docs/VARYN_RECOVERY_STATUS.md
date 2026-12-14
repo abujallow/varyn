@@ -201,3 +201,7 @@ Financial release follow-up: one live Yahoo request served two local AAPL lookup
 ### Yahoo-only release preparation
 
 Stooq support correspondence is pending. Keep the optional fallback unconfigured, without blocking the Yahoo-focused release on keyed Stooq access. Independent Yahoo and ticker validation evidence from 56bb59e remains current. Native Render Linux acceptance awaits authorization for a standalone Free validation service and a validation-only branch. Do not clone the live Render environment into a preview. The read-only Upstash health mode is locally fixture-tested with PING and TYPE only. Scheduling and credentials are pending separate approval. The restored cron-job.org job remains in place. [Release gates and monitoring](VARYN_OPERATIONS.md)
+
+### Native Render validation passed
+
+Validation-only branch 8f23e32 reproduced candidate 658c993 with a Vercel deployment guard. The standalone Render instance was selected at $0/month within the shared Free allowance. Deployment dep-dcg50hg473hc73drbfc0 passed the Linux/Python 3.11.9 build assertion and all 18 finance fixtures. Public liveness returned 200 and the protected details route returned the expected 503 without a proxy credential. The isolated service was suspended immediately after the checks. Production deployment, cron-job.org, Stooq settings, and Upstash were unchanged. Yahoo release and the proposed twice-weekly Upstash schedule await separate approval.
