@@ -20,13 +20,15 @@ export default function MarketTicker({ proactivePaused, running, items, timestam
                 const change = Number(item.change_percent);
                 const changeTone = Number.isFinite(change) ? (change > 0 ? "up" : change < 0 ? "down" : "flat") : "missing";
                 const quoteTime = formatMarketTimestamp(item.sampled_at);
+                const source = item.source ? ` · Source: ${item.source}` : "";
+                const observation = item.price_date ? ` · Price date: ${item.price_date}` : "; observation date unverified";
                 return (
                   <article
                     className={`market-ticker-item ${item.stale ? "is-stale" : ""}`}
                     key={`${cycleIndex}-${item.symbol}`}
                     title={item.stale
-                      ? `${item.symbol} last-known value${quoteTime ? ` as of ${quoteTime}` : ""}; latest refresh unavailable`
-                      : `${item.symbol} cached daily price${item.price_date ? ` for ${item.price_date}` : "; observation date unverified"}`}
+                      ? `${item.symbol} last-known daily price${observation}${source}${quoteTime ? ` · Fetched at ${quoteTime}` : ""}`
+                      : `${item.symbol} cached daily price${observation}${source}`}
                   >
                     <strong>{item.symbol}</strong>
                     <span className="ticker-price">{isTickerAvailable(item) ? formatMarketPrice(item.price) : "Unavailable"}{item.stale ? " (stale)" : ""}</span>

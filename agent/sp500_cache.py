@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from config import AGENT_DIR, DATA_DIR
-from market_validation import record_unvalidated_yfinance, yfinance_payload_from_bars
+from market_providers import download_yahoo
+from market_validation import daily_price_is_stale, record_unvalidated_yfinance, yfinance_payload_from_bars
 
 
 DEFAULT_CONSTITUENTS_PATH = DATA_DIR / "sp500.json"
@@ -70,31 +71,31 @@ def write_snapshot(snapshot: dict, path: Path = DEFAULT_SNAPSHOT_PATH) -> None:
 
 
 def collect_quote_batch(symbols: list[str], refresh_frequency_seconds: int = 600) -> dict:
-    import yfinance as yf
-
     sampled_at = datetime.now(timezone.utc).isoformat()
     if not symbols:
         return {"sampled_at": sampled_at, "symbols": {}, "errors": []}
-    frame = yf.download(
-        tickers=symbols,
-        period="5d",
-        interval="1d",
-        group_by="ticker",
-        auto_adjust=False,
-        progress=False,
-        threads=True,
-    )
+    try:
+        frame = download_yahoo(symbols, "5d")
+        batch_error = None
+    except Exception as exc:
+        frame = None
+        batch_error = exc
     results: dict[str, dict] = {}
     errors: list[str] = []
     for symbol in symbols:
         try:
+            if batch_error is not None:
+                raise batch_error
             closes = close_series(frame, symbol, len(symbols)).dropna()
             if len(closes) < 2:
                 raise ValueError("fewer than two closing prices")
             bars = frame_bars(frame, symbol, len(symbols))
             payload = yfinance_payload_from_bars(symbol, bars)
-            latest = float(closes.iloc[-1])
-            previous = float(closes.iloc[-2])
+            bars = payload["raw"] if payload["success"] else []
+            if len(bars) < 2:
+                raise ValueError("fewer than two completed daily closes")
+            latest = bars[-1]["close"]
+            previous = bars[-2]["close"]
             change = ((latest - previous) / previous) * 100 if previous else 0.0
             results[symbol] = {
                 "price": round(latest, 2),
@@ -146,7 +147,7 @@ def merge_quote_batch(
                 "change_percent": None,
                 "sampled_at": None,
                 "source": "yfinance heartbeat cache",
-                "price_date": bars[-1].get("date") if bars else None,
+                "price_date": None,
                 "data_type": "daily_close",
                 "stale": True,
                 "error": "No cached quote is available.",
@@ -178,10 +179,16 @@ def build_ticker_window(sp500_config: dict, watchlist: list[str], now: datetime 
     selected = circular_slice(broader, offset, window_size)
     snapshot = load_snapshot(snapshot_path)
     max_stale = max(60, int(sp500_config.get("max_stale_seconds", 1800)))
-    symbols = [
-        quote_for_ticker(item, snapshot.get("symbols", {}), now, max_stale)
-        for item in selected
-    ]
+    quotes = snapshot.get("symbols", {})
+    symbols = [quote_for_ticker(item, quotes, now, max_stale) for item in selected]
+    if not any(item["available"] for item in symbols):
+        # During a partial initial scan, rotate among entries with a fetched quote.
+        ready = [item for item in broader if (quotes.get(item["symbol"]) or {}).get("price") is not None]
+        if ready:
+            symbols = [
+                quote_for_ticker(item, quotes, now, max_stale)
+                for item in circular_slice(ready, offset % len(ready), window_size)
+            ]
     return {
         "symbols": symbols,
         "offset": offset,
@@ -234,7 +241,8 @@ def cached_market_context(symbol: str, sp500_config: dict) -> dict | None:
         "cached": True,
         "stale": quote["stale"],
         "sampled_at": quote["sampled_at"],
-        "data_source": "yfinance heartbeat cache",
+        "price_date": quote.get("price_date"),
+        "data_source": quote.get("source"),
         "disclaimer": "Preliminary market context, not financial advice.",
     }
 
@@ -270,7 +278,7 @@ def quote_for_ticker(item: dict, quotes: dict, now: datetime, max_stale: int) ->
         "source": quote.get("source") or "yfinance heartbeat cache",
         "price_date": quote.get("price_date"),
         "data_type": "daily_close",
-        "stale": bool(quote.get("stale") or too_old),
+        "stale": bool(quote.get("stale") or too_old or daily_price_is_stale(quote.get("price_date"), now)),
         "pinned": False,
     }
 

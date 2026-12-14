@@ -1,20 +1,59 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+import os
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from typing import Callable
 
+from market_providers import STOOQ, ProviderUnavailable
 from market_data_store import latest_source_payload, record_market_pull, utc_now
+
+
+def completed_us_daily_bars(bars: list[dict], now: datetime | None = None) -> list[dict]:
+    eastern = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo("America/New_York"))
+    latest_date = eastern.date() - timedelta(days=eastern.hour < 16)
+    return [bar for bar in bars if bar.get("date") and bar["date"] <= latest_date.isoformat()]
+
+
+def daily_price_is_stale(price_date: str | None, now: datetime) -> bool:
+    try:
+        age = (now.astimezone(ZoneInfo("America/New_York")).date() - date.fromisoformat(price_date)).days
+        return not 0 <= age <= 4
+    except (TypeError, ValueError):
+        return True
 
 
 def fetch_stooq_history(symbol: str) -> dict:
     pulled_at = utc_now()
+    key = os.getenv("STOOQ_API_KEY", "").strip()
+    if not key:
+        return failed_source("stooq", "API key not configured.", pulled_at)
     try:
         ensure_pandas_datareader_compat()
-        from pandas_datareader import data as web
+        import requests
+        from pandas_datareader.stooq import StooqDailyReader
+
+        class TimedSession(requests.Session):
+            def get(self, url, **kwargs):
+                kwargs["timeout"] = 5
+                kwargs["allow_redirects"] = False
+                kwargs["params"] = {**kwargs.get("params", {}), "apikey": key}
+                response = super().get(url, **kwargs)
+                response.raise_for_status()
+                if not response.text.lstrip("\ufeff").startswith("Date,"):
+                    if response.text.strip().lower() == "no data":
+                        raise ValueError("Stooq returned no price history.")
+                    raise ProviderUnavailable("Stooq returned no daily CSV.")
+                return response
 
         end = datetime.now(timezone.utc).date()
         start = end - timedelta(days=14)
-        frame = web.DataReader(stooq_symbol(symbol), "stooq", start=start, end=end)
+        with TimedSession() as session:
+            frame = STOOQ.request(
+                lambda: StooqDailyReader(
+                    stooq_symbol(symbol), start=start, end=end, retry_count=0, session=session
+                ).read()
+            )
         if frame.empty:
             raise ValueError("Stooq returned no price history.")
         frame = frame.sort_index()
@@ -31,6 +70,9 @@ def fetch_stooq_history(symbol: str) -> dict:
                     "volume": integer_or_none(row.get("Volume")),
                 }
             )
+        raw = completed_us_daily_bars(raw)
+        if not raw:
+            return failed_source("stooq", "No completed daily price.", pulled_at)
         latest = raw[-1]
         previous = raw[-2] if len(raw) > 1 else latest
         return {
@@ -48,7 +90,12 @@ def fetch_stooq_history(symbol: str) -> dict:
             "error": None,
         }
     except Exception as exc:
-        return failed_source("stooq", exc, pulled_at)
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        # Request URLs and provider response bodies can include the API key.
+        reason = str(exc) if isinstance(exc, ProviderUnavailable) else type(exc).__name__
+        if status:
+            reason += f" (HTTP {status})"
+        return failed_source("stooq", reason, pulled_at)
 
 
 def validate_price_sources(
@@ -142,6 +189,8 @@ def validate_price_sources(
         **cleaned,
         "data_source": source_name,
         "source_changed": bool(fallback_source),
+        "data_type": "daily_close",
+        "stale": daily_price_is_stale(cleaned.get("price_date"), datetime.now(timezone.utc)),
         "fallback_source": fallback_source,
         "sampled_at": selected.get("pulled_at"),
         "confidence": confidence,
@@ -189,7 +238,7 @@ def record_unvalidated_yfinance(
 
 def yfinance_payload_from_bars(symbol: str, bars: list[dict], error: str | None = None) -> dict:
     pulled_at = utc_now()
-    usable = [bar for bar in bars if bar.get("close") is not None]
+    usable = [bar for bar in completed_us_daily_bars(bars) if bar.get("close") is not None]
     if error or not usable:
         return {
             "success": False,

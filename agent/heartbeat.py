@@ -10,6 +10,7 @@ from pathlib import Path
 
 from audit import AuditLogger, get_audit_logger
 from config import AGENT_DIR, DATA_DIR
+from market_providers import YAHOO, download_yahoo
 from sp500_cache import (
     build_ticker_window,
     collect_quote_batch,
@@ -26,6 +27,7 @@ from sec_edgar import load_sec_config, refresh_watchlist_if_due, sec_status
 from market_validation import (
     record_unvalidated_yfinance,
     validate_price_sources,
+    daily_price_is_stale,
     yfinance_payload_from_bars,
 )
 from tools.risk import score_from_context
@@ -110,6 +112,7 @@ class HeartbeatService:
             market_symbols = []
             for symbol in dict.fromkeys(config["watchlist"]):
                 values = last_values.get(symbol) or {}
+                sampled_at = values.get("sampled_at") or (state.get("last_snapshot_at") if values else None)
                 market_symbols.append(
                     {
                         "symbol": symbol,
@@ -117,9 +120,10 @@ class HeartbeatService:
                         "price": values.get("price"),
                         "change_percent": values.get("intraday_move_percent"),
                         "source": values.get("source"),
-                        "sampled_at": state.get("last_snapshot_at") or state.get("last_run"),
-                        "stale": not bool(values) or not state.get("last_snapshot_at") or
-                        (now - parse_datetime(state.get("last_snapshot_at"), now)).total_seconds() > config["interval_seconds"] * 2,
+                        "sampled_at": sampled_at,
+                        "stale": not bool(values) or bool(values.get("stale")) or not sampled_at or
+                        (now - parse_datetime(sampled_at, now)).total_seconds() > config["interval_seconds"] * 2 or
+                        daily_price_is_stale(values.get("price_date"), now),
                         "price_date": values.get("price_date"),
                         "data_type": "daily_close",
                         "pinned": True,
@@ -365,7 +369,8 @@ class HeartbeatService:
         try:
             snapshot = future.result()
             evaluate_snapshot(state, config, snapshot)
-            state["last_snapshot_at"] = snapshot.get("sampled_at")
+            if snapshot["symbols"]:
+                state["last_snapshot_at"] = snapshot.get("sampled_at")
             state["last_result"] = {
                 "status": "completed",
                 "symbols_checked": len(snapshot["symbols"]),
@@ -429,7 +434,7 @@ class HeartbeatService:
 
     def _sp500_due(self, state: dict, config: dict, now: datetime) -> bool:
         sp500_config = config["sp500"]
-        if not sp500_config["enabled"]:
+        if not sp500_config["enabled"] or YAHOO.cooling_down():
             return False
         sp500_state = state.setdefault("sp500", default_sp500_state())
         due_key = "next_batch_due" if sp500_state.get("cycle_active") else "next_refresh_due"
@@ -734,30 +739,30 @@ def collect_market_snapshot(
     sec_config: dict | None = None,
     fred_config: dict | None = None,
 ) -> dict:
-    import yfinance as yf
-
-    frame = yf.download(
-        tickers=symbols,
-        period="7d",
-        interval="1d",
-        group_by="ticker",
-        auto_adjust=False,
-        progress=False,
-        threads=True,
-    )
+    try:
+        frame = download_yahoo(symbols, "7d")
+        batch_error = None
+    except Exception as exc:
+        frame = None
+        batch_error = exc
     results: dict[str, dict] = {}
     errors: list[str] = []
 
     for symbol in symbols:
         try:
+            if batch_error is not None:
+                raise batch_error
             closes = close_series(frame, symbol, len(symbols)).dropna()
             if len(closes) < 2:
                 raise ValueError("fewer than two closing prices")
             bars = frame_bars(frame, symbol, len(symbols))
             yfinance_payload = yfinance_payload_from_bars(symbol, bars)
-            latest = float(closes.iloc[-1])
-            previous = float(closes.iloc[-2])
-            first = float(closes.iloc[max(0, len(closes) - 6)])
+            bars = yfinance_payload["raw"] if yfinance_payload["success"] else []
+            if len(bars) < 2:
+                raise ValueError("fewer than two completed daily closes")
+            latest = bars[-1]["close"]
+            previous = bars[-2]["close"]
+            first = bars[max(0, len(bars) - 6)]["close"]
             day_move = percent_change(latest, previous)
             five_day_move = percent_change(latest, first)
             market_context = {
@@ -775,6 +780,7 @@ def collect_market_snapshot(
                 "risk_score": heartbeat_risk_score(symbol, market_context),
                 "source": "yfinance",
                 "price_date": bars[-1].get("date") if bars else None,
+                "sampled_at": yfinance_payload["pulled_at"],
             }
             if symbol in watchlist:
                 validated = validate_price_sources(
@@ -793,7 +799,8 @@ def collect_market_snapshot(
                             "source": validated.get("data_source") or "yfinance",
                             "confidence": validated.get("confidence"),
                             "source_changed": validated.get("source_changed", False),
-                            "price_date": validated.get("price_date"),
+                            "price_date": validated.get("price_date") or results[symbol]["price_date"],
+                            "sampled_at": validated.get("sampled_at") or results[symbol]["sampled_at"],
                         }
                     )
             else:
@@ -829,12 +836,13 @@ def collect_market_snapshot(
                     results[symbol] = {
                         "price": round(float(validated["price"]), 2),
                         "intraday_move_percent": round(change, 2),
-                        "five_day_move_percent": 0.0,
+                        "five_day_move_percent": None,
                         "risk_score": heartbeat_risk_score(symbol, market_context),
                         "source": "stooq",
                         "confidence": validated.get("confidence"),
                         "source_changed": True,
                         "price_date": validated.get("price_date"),
+                        "sampled_at": validated.get("sampled_at"),
                     }
                     continue
             errors.append(f"{symbol}: market data unavailable")
@@ -897,7 +905,14 @@ def evaluate_snapshot(state: dict, config: dict, snapshot: dict) -> None:
             )
 
     state["active_conditions"] = sorted(current_conditions)
-    state["last_values"] = snapshot["symbols"]
+    state["last_values"] = {
+        **{
+            symbol: {**quote, "stale": True, "sampled_at": quote.get("sampled_at") or state.get("last_snapshot_at")}
+            for symbol, quote in previous_values.items()
+            if symbol in config["watchlist"] + config["market_stress_symbols"]
+        },
+        **snapshot["symbols"],
+    }
 
     for error in snapshot["errors"]:
         state.setdefault("history", []).append(
@@ -922,7 +937,7 @@ def evaluate_watched_symbol(
     now: datetime,
 ) -> None:
     day_move = float(values["intraday_move_percent"])
-    five_day_move = float(values["five_day_move_percent"])
+    five_day_move = values.get("five_day_move_percent")
     risk_score = int(values["risk_score"]) if values.get("risk_score") is not None else None
 
     if abs(day_move) >= float(thresholds["intraday_move_percent"]):
@@ -943,7 +958,7 @@ def evaluate_watched_symbol(
             values,
         )
 
-    if abs(five_day_move) >= float(thresholds["five_day_move_percent"]):
+    if five_day_move is not None and abs(float(five_day_move)) >= float(thresholds["five_day_move_percent"]):
         direction = "up" if five_day_move >= 0 else "down"
         key = f"five_day:{symbol}:{direction}"
         current_conditions.add(key)

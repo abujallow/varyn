@@ -9,6 +9,7 @@ yfinance==0.2.66
 numpy==1.26.4
 pandas==2.2.2
 pandas-datareader==0.10.0
+six==1.17.0
 setuptools==84.1.0
 pypdf==6.21.4
 reportlab==4.2.5

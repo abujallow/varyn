@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 
 from config import AGENT_DIR
 from market_data_store import latest_source_payload
+from market_providers import YAHOO
 from market_validation import validate_price_sources, yfinance_payload_from_bars
 from sec_edgar import get_official_fundamentals, merge_official_fundamentals
 from sp500_cache import cached_market_context, resolve_constituent_name
@@ -151,68 +153,50 @@ def get_market_contexts(message: str) -> list[dict]:
 
 def fetch_market_context(symbol: str, prefer_cache: bool = True) -> dict:
     data_layer = load_data_layer_config()
-    if prefer_cache:
-        cached = cached_market_context(symbol, load_sp500_config())
-        if cached is not None:
-            yfinance_payload = latest_source_payload(symbol, "yfinance")
-            if yfinance_payload is not None:
-                yfinance_payload = {**yfinance_payload, "cache_hit": True}
-            if yfinance_payload is None and cached.get("found"):
-                yfinance_payload = yfinance_payload_from_bars(
-                    symbol,
-                    [
-                        {
-                            "date": date_from_timestamp(cached.get("sampled_at")),
-                            "close": cached.get("price"),
-                            "adjusted_close": cached.get("price"),
-                            "volume": None,
-                        }
-                    ],
-                )
-            if yfinance_payload is not None:
-                validated = validate_price_sources(
-                    symbol,
-                    yfinance_payload,
-                    refresh_frequency_seconds=data_layer["watchlist_refresh_frequency_seconds"],
-                    stooq_max_age_seconds=data_layer["stooq_validation_interval_seconds"],
-                    agreement_tolerance_percent=data_layer["agreement_tolerance_percent"],
-                    minor_difference_percent=data_layer["minor_difference_percent"],
-                )
-                return {**cached, **validated, "cached": True}
-            return cached
+    cached = cached_market_context(symbol, load_sp500_config()) if prefer_cache else None
+    if cached and cached.get("found") and cached.get("price_date") and not cached.get("stale"):
+        return cached
 
+    info = {}
     try:
         import yfinance as yf
 
         ticker = yf.Ticker(symbol)
-        history = ticker.history(period="5d")
-        info = ticker.info or {}
-        if history.empty:
-            raise ValueError("No price history returned.")
+        payload = latest_source_payload(symbol, "yfinance")
+        if payload and prefer_cache:
+            pulled_at = datetime.fromisoformat(payload["pulled_at"])
+            age = (datetime.now(timezone.utc) - pulled_at).total_seconds()
+            if not 0 <= age <= data_layer["watchlist_refresh_frequency_seconds"]:
+                payload = None
+        if not payload or not prefer_cache:
+            history = YAHOO.request(
+                lambda: ticker.history(period="5d", auto_adjust=False, timeout=5, raise_errors=True),
+                empty=lambda frame: frame.empty,
+            )
+            payload = yfinance_payload_from_bars(symbol, history_bars(history))
+        else:
+            payload = {**payload, "cache_hit": True}
 
-        last_close = float(history["Close"].iloc[-1])
-        previous_close = float(history["Close"].iloc[-2]) if len(history) > 1 else last_close
-        change_percent = ((last_close - previous_close) / previous_close) * 100 if previous_close else 0
-        volume = int(history["Volume"].iloc[-1]) if "Volume" in history and not history["Volume"].empty else None
-
-        bars = history_bars(history)
         validated = validate_price_sources(
             symbol,
-            yfinance_payload_from_bars(symbol, bars),
+            payload,
             refresh_frequency_seconds=data_layer["watchlist_refresh_frequency_seconds"],
             stooq_max_age_seconds=data_layer["stooq_validation_interval_seconds"],
             agreement_tolerance_percent=data_layer["agreement_tolerance_percent"],
             minor_difference_percent=data_layer["minor_difference_percent"],
         )
+        if prefer_cache or not validated.get("found"):
+            return {**validated, "name": (cached or {}).get("name"), "cached": bool(payload.get("cache_hit"))}
+        try:
+            info = YAHOO.request(lambda: ticker.get_info()) or {}
+        except Exception:
+            # Missing fundamentals do not invalidate a dated price.
+            pass
         context = {
             **validated,
             "name": info.get("shortName") or info.get("longName"),
-            "price": round(float(validated.get("price") or last_close), 2),
-            "previous_close": round(float(validated.get("previous_close") or previous_close), 2),
-            "change_percent": round(float(validated.get("change_percent") if validated.get("change_percent") is not None else change_percent), 2),
             "market_cap": info.get("marketCap"),
             "beta": info.get("beta"),
-            "volume": volume,
             "fifty_two_week_low": info.get("fiftyTwoWeekLow"),
             "fifty_two_week_high": info.get("fiftyTwoWeekHigh"),
             "total_debt": info.get("totalDebt"),
@@ -237,6 +221,9 @@ def fetch_market_context(symbol: str, prefer_cache: bool = True) -> dict:
         )
         if fallback.get("found"):
             return fallback
+        if cached and cached.get("found") and cached.get("price_date"):
+            return {**cached, "stale": True, "errors": fallback.get("errors", []),
+                    "confidence": {"level": "Low", "reason": "Latest refresh unavailable; last-known daily price."}}
         return {**fallback, "error": str(exc)}
 
 
@@ -310,12 +297,6 @@ def history_bars(history) -> list[dict]:
             }
         )
     return bars
-
-
-def date_from_timestamp(value: str | None) -> str:
-    if not value:
-        return "unknown"
-    return value[:10]
 
 
 def number_or_none(value):

@@ -126,7 +126,7 @@
   },
   "heartbeat": {
     "enabled": true,
-    "interval_seconds": 300,
+    "interval_seconds": 900,
     "check_timeout_seconds": 90,
     "initial_delay_seconds": 8,
     "watchlist": [
@@ -162,13 +162,13 @@
     "enabled": true,
     "constituents_file": "data/sp500.json",
     "snapshot_file": "data/sp500_snapshot.json",
-    "refresh_interval_seconds": 600,
-    "batch_size": 40,
-    "batch_delay_seconds": 6,
+    "refresh_interval_seconds": 21600,
+    "batch_size": 10,
+    "batch_delay_seconds": 45,
     "initial_delay_seconds": 15,
     "ticker_window_size": 28,
     "ticker_window_seconds": 38,
-    "max_stale_seconds": 1800
+    "max_stale_seconds": 28800
   },
   "data_layer": {
     "enabled": true,
@@ -176,8 +176,8 @@
     "stooq_validation_interval_seconds": 3600,
     "agreement_tolerance_percent": 0.5,
     "minor_difference_percent": 2.0,
-    "watchlist_refresh_frequency_seconds": 300,
-    "sp500_refresh_frequency_seconds": 600
+    "watchlist_refresh_frequency_seconds": 900,
+    "sp500_refresh_frequency_seconds": 21600
   },
   "sec_edgar": {
     "enabled": true,
