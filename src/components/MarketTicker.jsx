@@ -19,6 +19,7 @@ export default function MarketTicker({ proactivePaused, running, items, timestam
               {items.map((item) => {
                 const change = Number(item.change_percent);
                 const changeTone = Number.isFinite(change) ? (change > 0 ? "up" : change < 0 ? "down" : "flat") : "missing";
+                const available = isTickerAvailable(item);
                 const quoteTime = formatMarketTimestamp(item.sampled_at);
                 const source = item.source ? ` · Source: ${item.source}` : "";
                 const observation = item.price_date ? ` · Price date: ${item.price_date}` : "; observation date unverified";
@@ -26,14 +27,16 @@ export default function MarketTicker({ proactivePaused, running, items, timestam
                   <article
                     className={`market-ticker-item ${item.stale ? "is-stale" : ""}`}
                     key={`${cycleIndex}-${item.symbol}`}
-                    title={item.stale
+                    title={!available
+                      ? `${item.symbol} daily price unavailable${source}`
+                      : item.stale
                       ? `${item.symbol} last-known daily price${observation}${source}${quoteTime ? ` · Fetched at ${quoteTime}` : ""}`
                       : `${item.symbol} cached daily price${observation}${source}`}
                   >
                     <strong>{item.symbol}</strong>
-                    <span className="ticker-price">{isTickerAvailable(item) ? formatMarketPrice(item.price) : "Unavailable"}{item.stale ? " (stale)" : ""}</span>
+                    <span className="ticker-price">{available ? formatMarketPrice(item.price) : "Unavailable"}{available && item.stale ? " (stale)" : ""}</span>
                     <span className={`ticker-change is-${changeTone}`}>
-                      {isTickerAvailable(item) ? formatMarketChange(item.change_percent) : "--"}
+                      {available ? formatMarketChange(item.change_percent) : "--"}
                     </span>
                   </article>
                 );
