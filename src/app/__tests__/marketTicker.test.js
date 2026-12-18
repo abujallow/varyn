@@ -5,6 +5,7 @@ import {
   formatMarketPrice,
   formatMarketTimestamp,
   isTickerAvailable,
+  reconcileMarketSnapshot,
 } from "../marketTicker.js";
 
 describe("formatMarketPrice", () => {
@@ -137,5 +138,29 @@ describe("formatMarketTimestamp", () => {
     const formatted = formatMarketTimestamp("2026-01-05T10:00:00Z");
     expect(typeof formatted).toBe("string");
     expect(formatted.length).toBeGreaterThan(0);
+  });
+});
+
+describe("reconcileMarketSnapshot", () => {
+  const quote = {
+    symbol: "AAPL", available: true, price: 123, price_date: "2026-12-15",
+    sampled_at: "2026-12-16T01:00:00Z", source: "yfinance",
+  };
+  const previous = { symbols: [quote], sampledAt: quote.sampled_at };
+
+  it("keeps the last completed quote and its provenance through an empty restart snapshot", () => {
+    const restart = { sampled_at: "2026-12-16T01:10:00Z", symbols: [{ symbol: "AAPL", available: false }] };
+    expect(reconcileMarketSnapshot(previous, restart, ["AAPL"])).toEqual({
+      symbols: [{ ...quote, stale: true }], sampledAt: quote.sampled_at, indexUpdatedAt: null,
+    });
+  });
+
+  it("leaves truly missing quotes unavailable and replaces stale data with the next dated quote", () => {
+    const newQuote = { ...quote, price: 124, price_date: "2026-12-16", sampled_at: "2026-12-17T01:00:00Z" };
+    const empty = reconcileMarketSnapshot(previous, null, ["AAPL", "MSFT"]);
+    expect(empty.symbols[1]).toMatchObject({ symbol: "MSFT", available: false });
+    const recovery = { sampled_at: newQuote.sampled_at, symbols: [newQuote] };
+    expect(reconcileMarketSnapshot(empty, recovery, ["AAPL"]).symbols).toEqual([newQuote]);
+    expect(reconcileMarketSnapshot(empty, recovery, ["AAPL"]).sampledAt).toBe(newQuote.sampled_at);
   });
 });

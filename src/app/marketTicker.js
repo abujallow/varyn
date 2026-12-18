@@ -51,3 +51,21 @@ export function buildMarketTickerItems(snapshotSymbols, watchlist) {
   });
   return [...latestBySymbol.values()];
 }
+
+export function reconcileMarketSnapshot(previous, snapshot, watchlist) {
+  const priorQuotes = new Map(previous.symbols
+    .filter((item) => item.available && isRealNumber(item.price) && item.price_date)
+    .map((item) => [item.symbol, item]));
+  const incoming = Array.isArray(snapshot?.symbols) ? snapshot.symbols : [];
+  const symbols = buildMarketTickerItems(incoming, watchlist).map((item) => {
+    const prior = priorQuotes.get(item.symbol);
+    return !item.available && prior ? { ...prior, stale: true } : item;
+  });
+  const updated = incoming.some((item) => item.available && !item.stale);
+  const hasPrices = symbols.some(isTickerAvailable);
+  return {
+    symbols,
+    sampledAt: updated ? snapshot.sampled_at || null : (hasPrices ? previous.sampledAt : null),
+    indexUpdatedAt: snapshot?.index_window?.cache_updated_at || null,
+  };
+}

@@ -12,7 +12,8 @@ import {
   NATIVE_VOICE_KEY, VOICE_MODE_KEY,
 } from "./nativeVoice";
 import { DEFAULT_VOICE_PROFILE, readVoiceProfile, VOICE_PREFERENCE_KEY, VOICE_PREVIEW, VOICE_PROFILES } from "./voiceProfiles";
-import { buildMarketTickerItems, formatMarketTimestamp } from "./marketTicker";
+import { buildMarketTickerItems, formatMarketTimestamp, reconcileMarketSnapshot } from "./marketTicker";
+import { pollDashboard } from "./dashboardPolling";
 import { backendLabel, providerLabels } from "./systemHealth";
 import { createSingleFlightGuard } from "./confirmationResolution";
 import OrbitalField from "../components/OrbitalField";
@@ -232,8 +233,6 @@ export default function Home() {
   const nativeChoiceRef = useRef("");
   const voiceOutputBusyRef = useRef(false);
   const paragraphPauseRef = useRef(170);
-  const telemetryErrorRef = useRef(false);
-  const heartbeatErrorRef = useRef(false);
   const seenNoticeIdsRef = useRef(new Set());
   const stopPhrasesRef = useRef(["stop"]);
 
@@ -1328,51 +1327,39 @@ export default function Home() {
     }
   }, [addLog, requireOwner]);
 
-  useEffect(() => {
-    let active = true;
-    let retryTimer;
-    const loadConfig = () => fetch("/api/varyn/config", { cache: "no-store", signal: AbortSignal.timeout(8000) })
-      .then(async (response) => {
-        const data = await response.json();
-        if (!response.ok || data.error) throw new Error("Configuration unavailable");
-        return data;
-      })
-      .then((data) => {
-        if (!active || data.error) return;
-        stopPhrasesRef.current = data.voice?.stop_commands?.length ? data.voice.stop_commands : ["stop"];
-        const configuredVoiceMode = data.voice?.input_mode === "open-mic" ? "open-mic" : "push-to-talk";
-        const configuredPushKey = data.voice?.push_to_talk_key || "Space";
-        const configuredParagraphPause = Number(data.voice?.paragraph_pause_ms);
-        voiceModeRef.current = configuredVoiceMode;
-        pushToTalkKeyRef.current = configuredPushKey;
-        paragraphPauseRef.current = Number.isFinite(configuredParagraphPause) ? configuredParagraphPause : 170;
-        setVoiceMode(configuredVoiceMode);
-        setPushToTalkKey(configuredPushKey);
-        setOpenMicAvailable(data.voice?.open_mic_enabled !== false);
-        const backendPort = data.runtime?.backend_port;
-        const backendHosted = data.runtime?.hosted;
-        setHeartbeatState((current) => ({
-          ...current,
-          watchlist: data.watchlist?.length ? data.watchlist : current.watchlist,
-        }));
-        setSystem((current) => ({
-          ...current,
-          ...providerLabels(data.provider),
-          backend: backendLabel({ hosted: backendHosted, backendPort }) || current.backend,
-          voice: configuredVoiceMode === "open-mic" ? "Open mic standby" : "PTT ready",
-        }));
-        setStatus((current) => current === "Connecting" ? "Agent ready" : current);
-        addLog({ type: "system", label: "Runtime configuration loaded" });
-      })
-      .catch(() => {
-        if (!active) return;
-        setSystem((current) => ({ ...current, provider: "Unavailable", providerVerified: false, model: "Unavailable", backend: "Disconnected" }));
-        addLog({ type: "error", label: "Runtime configuration unavailable; retrying" });
-        retryTimer = window.setTimeout(loadConfig, 15000);
-      });
-    loadConfig();
-    return () => { active = false; window.clearTimeout(retryTimer); };
-  }, [addLog]);
+  useEffect(() => pollDashboard("/api/varyn/config", {
+    accept: (data) => Boolean(data.runtime && data.voice),
+    onData(data) {
+      stopPhrasesRef.current = data.voice?.stop_commands?.length ? data.voice.stop_commands : ["stop"];
+      const configuredVoiceMode = data.voice?.input_mode === "open-mic" ? "open-mic" : "push-to-talk";
+      const configuredPushKey = data.voice?.push_to_talk_key || "Space";
+      const configuredParagraphPause = Number(data.voice?.paragraph_pause_ms);
+      voiceModeRef.current = configuredVoiceMode;
+      pushToTalkKeyRef.current = configuredPushKey;
+      paragraphPauseRef.current = Number.isFinite(configuredParagraphPause) ? configuredParagraphPause : 170;
+      setVoiceMode(configuredVoiceMode);
+      setPushToTalkKey(configuredPushKey);
+      setOpenMicAvailable(data.voice?.open_mic_enabled !== false);
+      const backendPort = data.runtime?.backend_port;
+      const backendHosted = data.runtime?.hosted;
+      setHeartbeatState((current) => ({
+        ...current,
+        watchlist: data.watchlist?.length ? data.watchlist : current.watchlist,
+      }));
+      setSystem((current) => ({
+        ...current,
+        ...providerLabels(data.provider),
+        backend: backendLabel({ hosted: backendHosted, backendPort }) || current.backend,
+        voice: configuredVoiceMode === "open-mic" ? "Open mic standby" : "PTT ready",
+      }));
+      setStatus((current) => current === "Connecting" ? "Agent ready" : current);
+      addLog({ type: "system", label: "Runtime configuration loaded" });
+    },
+    onUnavailable() {
+      setSystem((current) => ({ ...current, provider: "Unavailable", providerVerified: false, model: "Unavailable", backend: "Disconnected" }));
+      addLog({ type: "error", label: "Runtime configuration unavailable; retrying" });
+    },
+  }), [addLog]);
 
   useEffect(() => {
     if (typeof window === "undefined") return undefined;
@@ -1447,153 +1434,97 @@ export default function Home() {
     };
   }, [beginPushToTalk, releasePushToTalk]);
 
-  useEffect(() => {
-    if (typeof window === "undefined") return undefined;
-    let active = true;
-    let requestInFlight = false;
+  useEffect(() => pollDashboard("/api/varyn/telemetry", {
+    interval: 1500,
+    accept: (data) => data.source === "psutil",
+    onData(data) {
+      const networkKbps = Number(data.network_kbps);
+      setTelemetry({
+        cpu: Number(data.cpu_percent),
+        mem: Number(data.memory_percent),
+        net: networkKbps,
+        netLevel: Math.min(100, Math.log10(Math.max(0, networkKbps) + 1) * 28),
+        uptime: data.uptime || "N/A",
+        proc: data.process_count ?? "N/A",
+        os: data.os || "N/A",
+        source: "psutil",
+      });
+    },
+    onUnavailable() {
+      setTelemetry((current) => ({
+        ...current,
+        cpu: "N/A",
+        mem: "N/A",
+        net: "N/A",
+        netLevel: 0,
+        proc: "N/A",
+        uptime: "N/A",
+        os: "N/A",
+        source: "unavailable",
+      }));
+      addLog({ type: "error", label: "Live telemetry unavailable" });
+    },
+    onRestored: () => addLog({ type: "system", label: "Live telemetry restored" }),
+  }), [addLog]);
 
-    const pollTelemetry = async () => {
-      if (requestInFlight) return;
-      requestInFlight = true;
-      try {
-        const response = await fetch("/api/varyn/telemetry", { cache: "no-store", signal: AbortSignal.timeout(8000) });
-        const data = await response.json();
-        if (!response.ok || data.source !== "psutil") {
-          throw new Error(data.error || "Telemetry unavailable");
-        }
-        if (!active) return;
-
-        const networkKbps = Number(data.network_kbps);
-        setTelemetry({
-          cpu: Number(data.cpu_percent),
-          mem: Number(data.memory_percent),
-          net: networkKbps,
-          netLevel: Math.min(100, Math.log10(Math.max(0, networkKbps) + 1) * 28),
-          uptime: data.uptime || "N/A",
-          proc: data.process_count ?? "N/A",
-          os: data.os || "N/A",
-          source: "psutil",
-        });
-        if (telemetryErrorRef.current) {
-          addLog({ type: "system", label: "Live telemetry restored" });
-          telemetryErrorRef.current = false;
-        }
-      } catch {
-        if (!active) return;
-        setTelemetry((current) => ({
-          ...current,
-          cpu: "N/A",
-          mem: "N/A",
-          net: "N/A",
-          netLevel: 0,
-          proc: "N/A",
-          uptime: "N/A",
-          os: "N/A",
-          source: "unavailable",
-        }));
-        if (!telemetryErrorRef.current) {
-          addLog({ type: "error", label: "Live telemetry unavailable" });
-          telemetryErrorRef.current = true;
-        }
-      } finally {
-        requestInFlight = false;
-      }
-    };
-
-    pollTelemetry();
-    const telemetryTimer = window.setInterval(pollTelemetry, 1500);
-    return () => {
-      active = false;
-      window.clearInterval(telemetryTimer);
-    };
-  }, [addLog]);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return undefined;
-    let active = true;
-    let requestInFlight = false;
-
-    const pollHeartbeat = async () => {
-      if (requestInFlight) return;
-      requestInFlight = true;
-      try {
-        const response = await fetch("/api/varyn/heartbeat", { cache: "no-store", signal: AbortSignal.timeout(8000) });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "Heartbeat unavailable");
-        if (!active) return;
-
-        const notices = Array.isArray(data.notices) ? data.notices : [];
-        setHeartbeatState({
+  useEffect(() => pollDashboard("/api/varyn/heartbeat", {
+    accept: (data) => typeof data.enabled === "boolean",
+    interval: 5000,
+    onData(data) {
+      const notices = Array.isArray(data.notices) ? data.notices : [];
+      setHeartbeatState((current) => {
+        const watchlist = Array.isArray(data.watchlist) ? data.watchlist : current.watchlist;
+        return {
           enabled: Boolean(data.enabled),
           running: Boolean(data.running),
           proactivePaused: Boolean(data.proactive_paused),
           notices,
           heldNoticeCount: Number(data.held_notice_count || 0),
           nextDue: data.next_due || null,
-          watchlist: Array.isArray(data.watchlist) && data.watchlist.length ? data.watchlist : [],
-          marketSnapshot: {
-            sampledAt: data.market_snapshot?.sampled_at || null,
-            symbols: Array.isArray(data.market_snapshot?.symbols) ? data.market_snapshot.symbols : [],
-            indexUpdatedAt: data.market_snapshot?.index_window?.cache_updated_at || null,
-          },
-        });
-        setSourceHealth({
-          overall: data.source_health?.overall || "unknown",
-          sources: data.source_health?.sources || {},
-          updatedAt: data.source_health?.updated_at || null,
-        });
-        setSystem((current) => ({
-          ...current,
-          heartbeat: data.proactive_paused
-            ? "Paused"
-            : data.enabled
-              ? (data.running ? "Scanning" : "Watching")
-              : "Disabled",
-          data: data.source_health?.overall === "healthy"
-            ? "Validated"
-            : data.source_health?.overall === "degraded"
-              ? "Degraded"
-              : "Awaiting",
-        }));
+          watchlist,
+          marketSnapshot: reconcileMarketSnapshot(current.marketSnapshot, data.market_snapshot, watchlist),
+        };
+      });
+      setSourceHealth({
+        overall: data.source_health?.overall || "unknown",
+        sources: data.source_health?.sources || {},
+        updatedAt: data.source_health?.updated_at || null,
+      });
+      setSystem((current) => ({
+        ...current,
+        heartbeat: data.proactive_paused
+          ? "Paused"
+          : data.enabled
+            ? (data.running ? "Scanning" : "Watching")
+            : "Disabled",
+        data: data.source_health?.overall === "healthy"
+          ? "Validated"
+          : data.source_health?.overall === "degraded"
+            ? "Degraded"
+            : "Awaiting",
+      }));
 
-        notices.forEach((notice) => {
-          if (seenNoticeIdsRef.current.has(notice.id)) return;
-          seenNoticeIdsRef.current.add(notice.id);
-          addLog({
-            type: notice.severity === "critical" ? "error" : "risk",
-            label: `Heartbeat: ${notice.title}`,
-          });
+      notices.forEach((notice) => {
+        if (seenNoticeIdsRef.current.has(notice.id)) return;
+        seenNoticeIdsRef.current.add(notice.id);
+        addLog({
+          type: notice.severity === "critical" ? "error" : "risk",
+          label: `Heartbeat: ${notice.title}`,
         });
-
-        if (heartbeatErrorRef.current) {
-          addLog({ type: "system", label: "Heartbeat connection restored" });
-          heartbeatErrorRef.current = false;
-        }
-      } catch {
-        if (!active) return;
-        setSystem((current) => ({ ...current, heartbeat: "Unavailable", data: "Unavailable" }));
-        setSourceHealth((current) => ({ ...current, overall: "unavailable", sources: Object.fromEntries(
-          Object.entries(current.sources).map(([name, source]) => [name, { ...source, status: "stale" }]),
-        ) }));
-        setHeartbeatState((current) => ({ ...current, running: false, marketSnapshot: {
-          ...current.marketSnapshot, symbols: current.marketSnapshot.symbols.map((item) => ({ ...item, stale: true })),
-        } }));
-        if (!heartbeatErrorRef.current) {
-          addLog({ type: "error", label: "Heartbeat unavailable" });
-          heartbeatErrorRef.current = true;
-        }
-      } finally {
-        requestInFlight = false;
-      }
-    };
-
-    pollHeartbeat();
-    const heartbeatTimer = window.setInterval(pollHeartbeat, 5000);
-    return () => {
-      active = false;
-      window.clearInterval(heartbeatTimer);
-    };
-  }, [addLog]);
+      });
+    },
+    onUnavailable() {
+      setSystem((current) => ({ ...current, heartbeat: "Unavailable", data: "Unavailable" }));
+      setSourceHealth((current) => ({ ...current, overall: "unavailable", sources: Object.fromEntries(
+        Object.entries(current.sources).map(([name, source]) => [name, { ...source, status: "stale" }]),
+      ) }));
+      setHeartbeatState((current) => ({ ...current, running: false, marketSnapshot: {
+        ...current.marketSnapshot, symbols: current.marketSnapshot.symbols.map((item) => ({ ...item, stale: true })),
+      } }));
+      addLog({ type: "error", label: "Heartbeat unavailable" });
+    },
+    onRestored: () => addLog({ type: "system", label: "Heartbeat connection restored" }),
+  }), [addLog]);
 
   useEffect(() => {
     const responseBox = responseBoxRef.current;
