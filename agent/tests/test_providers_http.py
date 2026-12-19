@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import providers
 from audit import AuditLogger
+from varyn_settings import setting
 
 
 def openrouter_payload(content="hello", model="model-a", tool_calls=None):
@@ -242,6 +243,48 @@ class CallOpenRouterStreamTests(unittest.TestCase):
             self._run(lines)
         self.assertEqual(ctx.exception.status_code, 429)
         self.assertEqual(ctx.exception.failure_kind, "account_quota")
+
+    def test_hidden_reasoning_at_token_limit_is_not_a_completed_reply(self):
+        lines = sse_lines(
+            {"choices": [{"delta": {"reasoning": "hidden"}}]},
+            {"choices": [{"delta": {}, "finish_reason": "length"}],
+             "usage": {"completion_tokens": 600, "completion_tokens_details": {"reasoning_tokens": 600}}},
+        )
+        with self.assertRaises(providers.ProviderRequestError) as ctx:
+            self._run(lines)
+        self.assertEqual(ctx.exception.failure_kind, "output_token_limit")
+        self.assertIsNone(ctx.exception.status_code)
+
+    def test_tool_call_truncated_by_token_limit_is_not_executed(self):
+        tool_chunk = {"index": 0, "function": {"name": "market_data", "arguments": '{"query":'}}
+        lines = sse_lines(
+            {"choices": [{"delta": {"tool_calls": [tool_chunk]}}]},
+            {"choices": [{"delta": {}, "finish_reason": "length"}]},
+        )
+        with self.assertRaises(providers.ProviderRequestError) as ctx:
+            self._run(lines)
+        self.assertEqual(ctx.exception.failure_kind, "output_token_limit")
+
+    def test_nonstream_length_prevents_truncated_tool_execution(self):
+        data = openrouter_payload(content="", tool_calls=[
+            {"function": {"name": "market_data", "arguments": '{"query":'}},
+        ])
+        data["choices"][0]["finish_reason"] = "length"
+        with self.assertRaises(providers.ProviderRequestError) as ctx:
+            providers.parse_openrouter_response(data, "model-a")
+        self.assertEqual(ctx.exception.failure_kind, "output_token_limit")
+
+    def test_default_routes_disable_hidden_reasoning_without_removing_native_tools(self):
+        tools = [{"type": "function", "function": {"name": "market_data"}}]
+        for model in setting("provider.model_chain"):
+            with self.subTest(model=model):
+                payload = providers.openrouter_payload([], model, tools)
+                self.assertEqual(payload["reasoning"], {"effort": "none", "exclude": True})
+                self.assertEqual(payload["max_tokens"], 1024)
+                self.assertEqual(payload["tool_choice"], "auto")
+                self.assertEqual(payload["tools"], tools)
+        custom = providers.openrouter_payload([], "custom-model:free", None)
+        self.assertEqual(custom["reasoning"]["effort"], "minimal")
 
     def test_truncated_stream_does_not_report_success(self):
         with self.assertRaises(providers.ProviderRequestError) as ctx:
@@ -726,8 +769,32 @@ class StreamCompleteRetryFallbackTests(unittest.TestCase):
         self.assertEqual([e["text"] for e in token_events], ["partial "])
         self.assertEqual(len(complete_events), 1)
         self.assertEqual(complete_events[0]["result"].status, "OpenRouter stream interrupted")
+        self.assertEqual(complete_events[0]["result"].provider, "local")
+        self.assertIsNone(complete_events[0]["result"].model)
         # Must not retry or fail over once content has already been streamed to the client.
         self.assertEqual(mock_stream.call_count, 1)
+
+    def test_token_limit_before_visible_text_uses_backup_without_same_model_retry(self):
+        patches = self._patch_common(["model-a", "model-b"], retries=1)
+        failure = providers.ProviderRequestError("Limit", failure_kind="output_token_limit")
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], \
+                patch.object(providers, "call_openrouter_stream", side_effect=[failure, make_stream(["backup"])]) as call:
+            events = list(providers.stream_complete([{"role": "user", "content": "hi"}]))
+        self.assertEqual([attempt.args[1] for attempt in call.call_args_list], ["model-a", "model-b"])
+        self.assertEqual(events[-1]["result"].reply, "backup")
+
+    def test_content_filter_does_not_reroute_to_another_model_or_provider(self):
+        patches = self._patch_common(["model-a", "model-b"], retries=1)
+        failure = providers.ProviderRequestError("Filtered", failure_kind="content_filtered")
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], \
+                patch.object(providers, "call_openrouter_stream", side_effect=failure) as call, \
+                patch.object(providers, "GEMINI_API_KEY", "sk-test-not-real"), \
+                patch.object(providers, "call_gemini") as call_gemini:
+            events = list(providers.stream_complete([{"role": "user", "content": "hi"}]))
+        self.assertEqual(call.call_count, 1)
+        call_gemini.assert_not_called()
+        self.assertEqual(events[-1]["result"].provider, "local")
+        self.assertIsNone(events[-1]["result"].model)
 
     def test_all_models_exhausted_falls_back_to_local_offline_stream(self):
         patches = self._patch_common(["model-a"], retries=0)

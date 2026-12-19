@@ -14,12 +14,12 @@
     "frontend_port": 3200
   },
   "provider": {
-    "primary_model": "meta/muse-ember-1.1:free",
+    "primary_model": "nvidia/nemotron-3.5-lightning:free",
     "model_chain": [
-      "meta/muse-ember-1.1:free",
-      "openrouter/free"
+      "nvidia/nemotron-3.5-lightning:free",
+      "nvidia/nemotron-3.5-super-vl:free"
     ],
-    "fallback_model": "openrouter/free",
+    "fallback_model": "nvidia/nemotron-3.5-super-vl:free",
     "timeout_seconds": 8,
     "retries_per_model": 0,
     "backoff_seconds": 0.35,

@@ -57,6 +57,7 @@ class ProviderRequestError(RuntimeError):
 
 MODEL_CATALOG_URL = "https://openrouter.ai/api/v1/models"
 MODEL_CATALOG_PATH = DATA_DIR / "provider" / "openrouter-free-models.json"
+DIRECT_ANSWER_MODELS = {"nvidia/nemotron-3.5-lightning:free", "nvidia/nemotron-3.5-super-vl:free"}
 TRANSIENT_STATUS_CODES = {408, 409, 429, 500, 502, 503, 504}
 _STATE_LOCK = threading.RLock()
 _LAST_SERVED_MODEL: str | None = None
@@ -143,8 +144,12 @@ def complete(messages: list[dict], tools: list[dict] | None = None) -> ProviderR
                         total_attempts,
                         max(0, model_index) + len(skipped),
                         type(exc).__name__,
+                        http_status=exc.status_code,
+                        failure_kind=exc.failure_kind,
                     )
                     errors.append(f"{model}: {exc}")
+                    if exc.failure_kind == "content_filtered":
+                        return complete_gemini_or_local(messages, errors, allow_gemini=False)
                     transient = exc.status_code in TRANSIENT_STATUS_CODES
                     if (
                         not transient
@@ -164,8 +169,10 @@ def complete(messages: list[dict], tools: list[dict] | None = None) -> ProviderR
     return complete_gemini_or_local(messages, errors)
 
 
-def complete_gemini_or_local(messages: list[dict], errors: list[str]) -> ProviderResult:
-    if GEMINI_API_KEY:
+def complete_gemini_or_local(
+    messages: list[dict], errors: list[str], *, allow_gemini: bool = True
+) -> ProviderResult:
+    if GEMINI_API_KEY and allow_gemini:
         started = time.monotonic()
         try:
             reply = call_gemini(messages)
@@ -197,6 +204,7 @@ def complete_gemini_or_local(messages: list[dict], errors: list[str]) -> Provide
 
 def stream_complete(messages: list[dict], tools: list[dict] | None = None):
     errors: list[str] = []
+    content_filtered = False
     request_started = time.monotonic()
     if OPENROUTER_API_KEY:
         models, skipped = validated_model_chain(require_tools=bool(tools))
@@ -262,18 +270,20 @@ def stream_complete(messages: list[dict], tools: list[dict] | None = None):
                     )
                     errors.append(f"{model}: {exc}")
                     if emitted_content:
+                        set_last_served(None, None, max(0, model_index) + len(skipped))
                         yield {
                             "type": "complete",
                             "result": ProviderResult(
                                 reply="",
-                                provider="openrouter",
-                                model=model,
+                                provider="local",
+                                model=None,
                                 status="OpenRouter stream interrupted",
                                 error=str(exc),
                             ),
                         }
                         return
-                    stop_chain = exc.status_code in {401, 402, 403} or exc.failure_kind == "account_quota"
+                    content_filtered = exc.failure_kind == "content_filtered"
+                    stop_chain = content_filtered or exc.status_code in {401, 402, 403} or exc.failure_kind == "account_quota"
                     transient = exc.status_code in TRANSIENT_STATUS_CODES and exc.status_code != 429
                     if (
                         not transient
@@ -292,7 +302,7 @@ def stream_complete(messages: list[dict], tools: list[dict] | None = None):
             previous_model = model
             previous_reason = compact_failure_reason(errors[-1] if errors else "request failed")
 
-    fallback = complete_gemini_or_local(messages, errors)
+    fallback = complete_gemini_or_local(messages, errors, allow_gemini=not content_filtered)
     if errors and not fallback.error:
         fallback.error = "; ".join(errors)
     if fallback.reply:
@@ -494,21 +504,41 @@ def openrouter_stream_error(error, *, status: int | None = None) -> ProviderRequ
     return ProviderRequestError(f"HTTP {status} from provider.", status, failure_kind=kind)
 
 
-def call_openrouter_stream(
-    messages: list[dict], model: str, tools: list[dict] | None, *, timeout: float, deadline: float | None = None
-):
+def openrouter_payload(messages: list[dict], model: str, tools: list[dict] | None) -> dict:
+    # Some endpoints require reasoning. Only disable it for the validated routes.
+    effort = "none" if model in DIRECT_ANSWER_MODELS else "minimal"
     payload: dict = {
         "model": model,
         "messages": messages,
         "temperature": 0.45,
-        "max_tokens": 600,
-        "stream": True,
-        "reasoning": {"effort": "minimal", "exclude": True},
+        "max_tokens": 1024,
+        "reasoning": {"effort": effort, "exclude": True},
         "parallel_tool_calls": False,
     }
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
+    return payload
+
+
+def check_openrouter_finish(finish: str | None, error=None) -> None:
+    if error or finish == "error":
+        raise openrouter_stream_error(error)
+    if finish == "length":
+        raise ProviderRequestError(
+            "Provider reached its output token limit.", failure_kind="output_token_limit"
+        )
+    if finish == "content_filter":
+        raise ProviderRequestError(
+            "Provider filtered the response.", failure_kind="content_filtered"
+        )
+
+
+def call_openrouter_stream(
+    messages: list[dict], model: str, tools: list[dict] | None, *, timeout: float, deadline: float | None = None
+):
+    payload = openrouter_payload(messages, model, tools)
+    payload["stream"] = True
 
     request = urllib.request.Request(
         "https://openrouter.ai/api/v1/chat/completions",
@@ -553,9 +583,7 @@ def call_openrouter_stream(
                 choices = data.get("choices") or []
                 choice = choices[0] if choices else {}
                 finish = choice.get("finish_reason")
-                error = data.get("error") or choice.get("error")
-                if error or finish == "error":
-                    raise openrouter_stream_error(error)
+                check_openrouter_finish(finish, data.get("error") or choice.get("error"))
                 if finish:
                     complete = True
                 delta = choice.get("delta") or {}
@@ -645,21 +673,9 @@ def call_openrouter_stream(
 def call_openrouter(
     messages: list[dict], model: str, tools: list[dict] | None, *, timeout: float
 ) -> dict:
-    payload: dict = {
-        "model": model,
-        "messages": messages,
-        "temperature": 0.45,
-        "max_tokens": 600,
-        "reasoning": {"effort": "minimal", "exclude": True},
-        "parallel_tool_calls": False,
-    }
-    if tools:
-        payload["tools"] = tools
-        payload["tool_choice"] = "auto"
-
     return post_json(
         "https://openrouter.ai/api/v1/chat/completions",
-        payload,
+        openrouter_payload(messages, model, tools),
         headers={
             "Authorization": f"Bearer {OPENROUTER_API_KEY}",
             "HTTP-Referer": "http://localhost:3200",
@@ -671,7 +687,9 @@ def call_openrouter(
 
 def parse_openrouter_response(data: dict, requested_model: str) -> ProviderResult:
     choices = data.get("choices") or []
-    message = choices[0].get("message", {}) if choices else {}
+    choice = choices[0] if choices else {}
+    check_openrouter_finish(choice.get("finish_reason"), data.get("error") or choice.get("error"))
+    message = choice.get("message") or {}
     content = normalize_content(message.get("content"))
     native_calls = parse_native_tool_calls(message.get("tool_calls") or [])
     structured_calls = [] if native_calls else parse_structured_actions(content)

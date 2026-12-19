@@ -253,8 +253,8 @@ def run_agent_turn(
     return AgentResult(
         reply=reply,
         spoken=sanitize_for_speech(reply),
-        provider=last_provider.provider if last_provider else "local",
-        model=last_provider.model if last_provider else None,
+        provider="local",
+        model=None,
         status="Agent step limit reached" if fallback_planned else "Local offline mode",
         mode=mode_from_executions(executed),
         analysis=analysis_from_runtime(runtime),
@@ -321,7 +321,6 @@ def run_agent_turn_stream(
     events: list[dict] = []
     executed: list[ToolExecution] = []
     seen_calls: set[str] = set()
-    last_provider: ProviderResult | None = None
 
     for _step in range(MAX_AGENT_STEPS):
         hold_output = bool(missing_required_calls(clean_message, executed))
@@ -380,7 +379,6 @@ def run_agent_turn_stream(
                 error="Provider stream ended without a final result.",
             )
 
-        last_provider = provider_result
         events.append({"type": "provider", "label": provider_event_label(provider_result)})
 
         if provider_result.tool_calls:
@@ -464,8 +462,8 @@ def run_agent_turn_stream(
         "result": AgentResult(
             reply=reply,
             spoken=sanitize_for_speech(reply),
-            provider=last_provider.provider if last_provider else "local",
-            model=last_provider.model if last_provider else None,
+            provider="local",
+            model=None,
             status="Agent step limit reached",
             mode=mode_from_executions(executed),
             analysis=analysis_from_runtime(runtime),
@@ -984,6 +982,8 @@ def provider_event_label(result: ProviderResult) -> str:
         model = result.model or OPENROUTER_MODEL
         return f"OpenRouter response received ({model})"
     if result.provider == "local":
+        if result.status == "OpenRouter stream interrupted":
+            return result.status
         return "Provider unavailable; local fallback active"
     return f"{result.provider} response received"
 
