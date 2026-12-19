@@ -1,6 +1,16 @@
 # Varyn operational stabilization
 
-December 14, 2026 Eastern. Local recovery only. Production frontend remains `0fa60d4`, Render remains `c2ce438`, and the financial patch is local. The owner reactivated the existing Render liveness job.
+## Current production reasoning release
+
+- **Render Free** is live at `3f3ba2d` on `dep-dcjbss8n74is73bab4tg`. The manual build completed in 1m 10s. Render's environment showed no model override, linked environment group, or Gemini key. The Vercel-proxied configuration confirmed OpenRouter with `nvidia/nemotron-3.5-lightning:free` then `nvidia/nemotron-3.5-super-vl:free`. Both verified $0 routes currently use Nvidia.
+- **Vercel** remains at `49f2d28` on `dpl_7WXZ8T9q6njP5voPiwLJe8LVuyMC`, verified Ready and unchanged before and after the release. GitHub `main` and the active checkout remain at that frontend revision. The tracked `fix/reasoning-availability` release branch contains the exact Render commit and a branch-scoped Vercel build guard. Carry the backend change forward when preparing the next approved frontend release. [Vercel branch deployment settings](https://vercel.com/docs/project-configuration/git-configuration)
+- **Production acceptance:** Lightning streamed the Jensen Huang answer in 3.95 s, the systematic versus unsystematic risk answer in 2.86 s, and the native AAPL tool answer in 9.67 s with a Yahoo Finance daily close dated December 18, 2026. Time to first text was 2.50 s, 1.83 s, and 8.61 s, respectively. Six dated ticker entries were available. Health, heartbeat, and telemetry returned 200. Direct protected Render health details returned 401, the legacy cookie returned 403, and an invalid current cookie stayed anonymous. Public chat carried its ten-per-hour limit and omitted private memory fields.
+- **Fallback evidence:** A live greeting returned `provider=local` with no model, while successful live reasoning reported Lightning. In isolation, a simulated primary shared-quota failure led to a real Super VL native financial tool turn in 3.81 s. Production provider failure was not induced. Review sanitized `model_request` outcomes for `output_token_limit`, `first_output_deadline`, and shared-provider versus account quota. Both free models can be affected by a common upstream outage.
+- **Rollback:** Render showed `dep-dcg54pivcj2c73d0af2g` at `658c993` as live before the change and displayed its Rollback action afterward. If the reasoning release regresses, use the previous deployment's Rollback action and recheck health, config, and one public streaming request. This rollback restores the old reasoning policy. Keep Vercel, security configuration, memory, and cron-job.org on their existing settings. [Verified Render rollback target](https://dashboard.render.com/web/srv-d92l0mtckfvc73aonhu0/deploys/dep-dcg54pivcj2c73d0af2g/rollback) · [Render rollback behavior](https://render.com/docs/rollbacks)
+
+## Historical stabilization baseline
+
+As of December 14, 2026 Eastern, the frontend was at `0fa60d4`, Render was at `c2ce438`, and the financial patch was local. The owner had reactivated the existing Render liveness job.
 
 ## Financial data and startup
 
