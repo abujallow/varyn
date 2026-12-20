@@ -4,16 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Maximize2, Minimize2, MoreHorizontal } from "lucide-react";
 import {
-  allowsVoicePreload, completedSpeechPrefix, createSpeechFeed, createVoicePlayer,
-  measureVoice, prepareVoiceParts, remainingSpeechText, supportsVoicePlayback,
+  completedSpeechPrefix, createSpeechFeed, measureVoice, prepareVoiceParts, remainingSpeechText,
 } from "./voicePlayback";
-import {
-  americanVoices, createNativeVoicePlayer, nativeVoiceKey, resolveNativeVoice,
-  NATIVE_VOICE_KEY, VOICE_MODE_KEY,
-} from "./nativeVoice";
-import { batchCloudSpeech, CLOUD_VOICE_ENABLED, CLOUD_VOICE_KEY, CLOUD_VOICES, readCloudVoice } from "./cloudVoice";
+import { batchCloudSpeech, CLOUD_VOICE_KEY, CLOUD_VOICES, readCloudVoice } from "./cloudVoice";
 import { createCloudVoicePlayer } from "./cloudVoicePlayer";
-import { DEFAULT_VOICE_PROFILE, readVoiceProfile, VOICE_PREFERENCE_KEY, VOICE_PREVIEW, VOICE_PROFILES } from "./voiceProfiles";
 import { buildMarketTickerItems, formatMarketTimestamp, reconcileMarketSnapshot } from "./marketTicker";
 import { pollDashboard } from "./dashboardPolling";
 import { backendLabel, providerLabels } from "./systemHealth";
@@ -186,17 +180,10 @@ export default function Home() {
     sources: {},
     updatedAt: null,
   });
-  const [voiceModeOutput, setVoiceModeOutput] = useState("fast");
-  const [nativeVoices, setNativeVoices] = useState([]);
-  const [nativeChoice, setNativeChoice] = useState("");
-  const [nativeDiscovery, setNativeDiscovery] = useState("searching");
-  const [voiceProfile, setVoiceProfile] = useState(DEFAULT_VOICE_PROFILE);
   const [cloudProfile, setCloudProfile] = useState("hannah");
   const [cloudPlaybackSupported, setCloudPlaybackSupported] = useState(false);
-  const [voicePlaybackSupported, setVoicePlaybackSupported] = useState(true);
   const [voicePreferencesReady, setVoicePreferencesReady] = useState(false);
   const [voiceOutputStatus, setVoiceOutputStatus] = useState("");
-  const [voiceReadiness, setVoiceReadiness] = useState(null);
   const [voiceOutputBusy, setVoiceOutputBusy] = useState(false);
 
   const fileInputRef = useRef(null);
@@ -230,13 +217,8 @@ export default function Home() {
   const openMicVisibilityResumeRef = useRef(false);
   const lastCommandRef = useRef({ text: "", time: 0 });
   const speechRunRef = useRef(0);
-  const voiceProfileRef = useRef(DEFAULT_VOICE_PROFILE);
-  const voicePlayerRef = useRef(null);
   const cloudPlayerRef = useRef(null);
   const cloudProfileRef = useRef("hannah");
-  const nativePlayerRef = useRef(null);
-  const outputModeRef = useRef("fast");
-  const nativeChoiceRef = useRef("");
   const voiceOutputBusyRef = useRef(false);
   const paragraphPauseRef = useRef(170);
   const seenNoticeIdsRef = useRef(new Set());
@@ -322,9 +304,7 @@ export default function Home() {
     (label = "Speech cancelled") => {
       speechRunRef.current += 1;
       if (typeof window !== "undefined") {
-        voicePlayerRef.current?.cancel();
         cloudPlayerRef.current?.cancel();
-        nativePlayerRef.current?.cancel();
         window.clearTimeout(silenceTimerRef.current);
         window.clearTimeout(recognitionRestartTimerRef.current);
       }
@@ -379,52 +359,18 @@ export default function Home() {
     }
   }, [addLog]);
 
-  const getVoicePlayer = useCallback(() => {
-    voicePlayerRef.current ??= createVoicePlayer((profile, state) => {
-      if (!profile || profile === voiceProfileRef.current) setVoiceReadiness({ profile, state });
-    });
-    return voicePlayerRef.current;
+  const unlockVoice = useCallback(() => {
+    if (cloudProfileRef.current === "off" || !window.AudioContext) return false;
+    cloudPlayerRef.current ??= createCloudVoicePlayer(window);
+    return cloudPlayerRef.current.unlock();
   }, []);
 
-  const unlockVoice = useCallback(() => {
-    if (outputModeRef.current === "cloud") {
-      if (!CLOUD_VOICE_ENABLED || !ownerAuthenticated || !window.AudioContext) return false;
-      cloudPlayerRef.current ??= createCloudVoicePlayer(window);
-      return cloudPlayerRef.current.unlock();
-    }
-    if (outputModeRef.current === "neural") {
-      return Boolean(voiceProfileRef.current && getVoicePlayer().unlock());
-    }
-    if (outputModeRef.current !== "fast" || !window.SpeechSynthesisUtterance) return false;
-    const voice = resolveNativeVoice(window.speechSynthesis?.getVoices() || [], nativeChoiceRef.current);
-    if (!voice) return false;
-    if (!nativeChoiceRef.current) {
-      const exact = nativeVoiceKey(voice);
-      nativeChoiceRef.current = exact;
-      setNativeChoice(exact);
-      try { window.localStorage.setItem(NATIVE_VOICE_KEY, exact); } catch {}
-    }
-    nativePlayerRef.current ??= createNativeVoicePlayer(window);
-    return true;
-  }, [getVoicePlayer, ownerAuthenticated]);
-
-  const speak = useCallback((textOrParts, timings) => {
-    const mode = outputModeRef.current;
-    const profile = mode === "cloud" ? cloudProfileRef.current
-      : mode === "fast" ? nativeChoiceRef.current : voiceProfileRef.current;
-    if (mode === "off" || !profile || (mode === "neural" && !supportsVoicePlayback(window))) return false;
-    const parts = typeof textOrParts === "string"
-      ? prepareVoiceParts(textOrParts, paragraphPauseRef.current)
-      : textOrParts;
-    if (Array.isArray(parts) && !parts.length) return false;
+  const speak = useCallback((parts, timings, authorization) => {
+    const profile = cloudProfileRef.current;
+    if (!Object.hasOwn(CLOUD_VOICES, profile) || !cloudPlayerRef.current) return false;
 
     const runId = ++speechRunRef.current;
-    const player = mode === "cloud" ? cloudPlayerRef.current
-      : mode === "fast" ? nativePlayerRef.current : voicePlayerRef.current;
-    if (!player) {
-      setVoiceOutputStatus("Select Preview voice to enable audio.");
-      return false;
-    }
+    const player = cloudPlayerRef.current;
 
     voiceOutputBusyRef.current = true;
     setVoiceOutputBusy(true);
@@ -450,7 +396,7 @@ export default function Home() {
       setSpeaking(phase === "speaking");
       setVoiceOutputStatus(phase === "speaking" ? "Speaking" : "Preparing voice…");
       setSystem((current) => ({ ...current, voice: phase === "speaking" ? "Speaking" : "Preparing voice" }));
-    }).then(() => {
+    }, authorization).then(() => {
       if (runId === speechRunRef.current) setVoiceOutputStatus("Voice ready");
     }).catch((error) => {
       if (runId === speechRunRef.current) setVoiceOutputStatus(error.message || "Voice unavailable.");
@@ -471,122 +417,27 @@ export default function Home() {
 
   useEffect(() => {
     try {
-      const savedProfile = window.localStorage.getItem(VOICE_PREFERENCE_KEY);
-      const savedMode = window.localStorage.getItem(VOICE_MODE_KEY);
-      const mode = (["fast", "neural", "off"].includes(savedMode) || (CLOUD_VOICE_ENABLED && savedMode === "cloud"))
-        ? savedMode : savedProfile === "" ? "off" : "fast";
-      const cloudChoice = readCloudVoice(window.localStorage.getItem(CLOUD_VOICE_KEY));
-      cloudProfileRef.current = cloudChoice;
-      setCloudProfile(cloudChoice);
-      outputModeRef.current = mode;
-      setVoiceModeOutput(mode);
-      const choice = window.localStorage.getItem(NATIVE_VOICE_KEY) || "";
-      nativeChoiceRef.current = choice;
-      setNativeChoice(choice);
-      const profile = readVoiceProfile(savedProfile) || DEFAULT_VOICE_PROFILE;
-      voiceProfileRef.current = profile;
-      setVoiceProfile(profile);
+      const choice = readCloudVoice(window.localStorage);
+      cloudProfileRef.current = choice;
+      setCloudProfile(choice);
+      window.localStorage.setItem(CLOUD_VOICE_KEY, choice);
     } catch {
       // Storage can be disabled. Use the default for this visit.
     }
-    setVoicePlaybackSupported(supportsVoicePlayback(window));
     setCloudPlaybackSupported(Boolean(window.AudioContext));
     setVoicePreferencesReady(true);
   }, []);
 
-  useEffect(() => {
-    if (!voicePreferencesReady || voiceModeOutput !== "neural" || !voiceProfile || !voicePlaybackSupported) return;
-    const preload = () => {
-      if (outputModeRef.current === "neural" && voiceProfileRef.current === voiceProfile && allowsVoicePreload(window)) {
-        getVoicePlayer().warm(voiceProfile, true);
-      }
-    };
-    const timer = window.setTimeout(preload, 1500);
-    document.addEventListener("visibilitychange", preload);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", preload);
-    };
-  }, [getVoicePlayer, voiceModeOutput, voicePlaybackSupported, voicePreferencesReady, voiceProfile]);
-
-  useEffect(() => {
-    if (voiceModeOutput !== "fast") return;
-    const synthesis = window.speechSynthesis;
-    if (!synthesis || !window.SpeechSynthesisUtterance) {
-      setNativeDiscovery("unsupported");
-      return;
-    }
-    const refresh = () => {
-      const voices = synthesis.getVoices();
-      setNativeVoices(americanVoices(voices));
-      if (voices.length) setNativeDiscovery("ready");
-    };
-    refresh();
-    synthesis.addEventListener("voiceschanged", refresh);
-    window.addEventListener("focus", refresh);
-    const timer = window.setTimeout(() => {
-      refresh();
-      setNativeDiscovery("ready");
-    }, 2000);
-    return () => {
-      synthesis.removeEventListener("voiceschanged", refresh);
-      window.removeEventListener("focus", refresh);
-      window.clearTimeout(timer);
-    };
-  }, [voiceModeOutput]);
-
-  const clearVoiceOutput = () => {
-    if (voiceOutputBusyRef.current) {
-      cancelSpeech();
-      if (openMicEnabledRef.current) restartRecognition("open-mic");
-    } else {
-      speechRunRef.current += 1;
-    }
-    setVoiceOutputStatus("");
-    setVoiceReadiness(null);
-  };
-
-  const changeOutputMode = (mode) => {
-    clearVoiceOutput();
-    if (mode !== "neural") voicePlayerRef.current?.dispose();
-    if (mode !== "cloud") cloudPlayerRef.current?.dispose();
-    outputModeRef.current = mode;
-    setVoiceModeOutput(mode);
-    try { window.localStorage.setItem(VOICE_MODE_KEY, mode); } catch {}
-  };
-
-  const changeNativeVoice = (choice) => {
-    clearVoiceOutput();
-    nativeChoiceRef.current = choice;
-    setNativeChoice(choice);
-    try { window.localStorage.setItem(NATIVE_VOICE_KEY, choice); } catch {}
-  };
-
-  const changeVoiceProfile = (value) => {
-    const profile = readVoiceProfile(value);
-    clearVoiceOutput();
-    voiceProfileRef.current = profile;
-    setVoiceProfile(profile);
-    try {
-      window.localStorage.setItem(VOICE_PREFERENCE_KEY, profile);
-    } catch {
-      setVoiceOutputStatus("Voice preference could not be saved in this browser.");
-    }
-  };
-
-  const changeCloudProfile = (value) => {
-    const profile = readCloudVoice(value);
-    clearVoiceOutput();
+  const changeCloudProfile = (profile) => {
+    cancelSpeech();
+    if (openMicEnabledRef.current) restartRecognition("open-mic");
     cloudProfileRef.current = profile;
     setCloudProfile(profile);
     try { window.localStorage.setItem(CLOUD_VOICE_KEY, profile); } catch {}
   };
 
   const previewVoice = () => {
-    if (unlockVoice()) {
-      if (outputModeRef.current === "cloud") speak(batchCloudSpeech(prepareVoiceParts(VOICE_PREVIEW, paragraphPauseRef.current)));
-      else speak(VOICE_PREVIEW);
-    }
+    if (unlockVoice()) speak([{ text: "" }]);
     else setVoiceOutputStatus("Voice playback is unavailable in this browser.");
   };
 
@@ -619,7 +470,6 @@ export default function Home() {
         return;
       }
       lastCommandRef.current = { text: cleanInput, time: now };
-      if (audioUnlocked && outputModeRef.current === "neural") voicePlayerRef.current?.warm(voiceProfileRef.current);
 
       setCommand("");
       setMemoArtifacts([]);
@@ -631,7 +481,7 @@ export default function Home() {
       let speechIntent = ++speechRunRef.current;
       let activeSpeech;
       let queuedText = "";
-      const cloud = outputModeRef.current === "cloud";
+      let voiceTurn;
       let cloudBatch = [];
       let cloudTimer;
       const flushCloud = () => {
@@ -643,7 +493,7 @@ export default function Home() {
       const timings = { request: performance.now() };
 
       function queueSpeech(text, final = false) {
-        if (!audioUnlocked || speechRunRef.current !== speechIntent) return;
+        if (!audioUnlocked || !voiceTurn || speechRunRef.current !== speechIntent) return;
         text = text.trimStart();
         const remainder = remainingSpeechText(text, queuedText, final);
         if (remainder === null) {
@@ -664,20 +514,18 @@ export default function Home() {
               timings.firstSpeakable = performance.now();
               measureVoice("first-speakable", timings.request, timings.firstSpeakable);
               activeSpeech = createSpeechFeed();
-              audioStarted = speak(activeSpeech.parts, timings);
+              audioStarted = speak(activeSpeech.parts, timings, { turn: voiceTurn, sessionId });
               speechIntent = speechRunRef.current;
             }
-            if (cloud) {
-              if (first) activeSpeech.push(batchCloudSpeech(parts));
-              else {
-                cloudBatch.push(...parts);
-                cloudTimer ??= window.setTimeout(flushCloud, 160);
-              }
-            } else activeSpeech.push(parts);
+            if (first) activeSpeech.push(batchCloudSpeech(parts));
+            else {
+              cloudBatch.push(...parts);
+              cloudTimer ??= window.setTimeout(flushCloud, 160);
+            }
           }
         }
         if (final) {
-          if (cloud) flushCloud();
+          flushCloud();
           activeSpeech?.close();
         }
       }
@@ -695,10 +543,15 @@ export default function Home() {
             message: cleanInput,
             sessionId,
             source,
+            voiceProfile: audioUnlocked ? cloudProfileRef.current : null,
           }),
         });
 
         measureVoice("backend-headers", timings.request);
+        voiceTurn = response.headers.get("X-Varyn-Voice-Turn");
+        if (audioUnlocked && response.ok && !voiceTurn) {
+          setVoiceOutputStatus("Cloud Voice is unavailable. Text chat is still available.");
+        }
         const contentType = response.headers.get("content-type") || "";
         if (contentType.includes("application/json")) {
           const data = await response.json().catch(() => ({}));
@@ -816,9 +669,10 @@ export default function Home() {
         addLog({ type: "error", label: "Local agent unavailable" });
         if (speechRunRef.current === speechIntent) {
           cancelSpeech("Speech stopped");
-          audioStarted = audioUnlocked && speak("I cannot reach the local Varyn agent yet. Start the Python agent backend, then try again.");
+
         }
       } finally {
+        window.clearTimeout(cloudTimer);
         activeSpeech?.close();
         setProcessing(false);
         if (!audioStarted && openMicEnabledRef.current && !voiceOutputBusyRef.current) {
@@ -1416,7 +1270,6 @@ export default function Home() {
     if (typeof window === "undefined") return undefined;
     const silenceTimer = silenceTimerRef;
     const recognitionRestartTimer = recognitionRestartTimerRef;
-    const voicePlayer = voicePlayerRef;
     setCurrentTime(formatTime());
     const clockTimer = window.setInterval(() => setCurrentTime(formatTime()), 1000);
     const onKeyDown = (event) => {
@@ -1434,9 +1287,7 @@ export default function Home() {
       window.clearTimeout(silenceTimer.current);
       window.clearTimeout(recognitionRestartTimer.current);
       speechRunRef.current += 1;
-      voicePlayer.current?.dispose();
       cloudPlayerRef.current?.dispose();
-      nativePlayerRef.current?.cancel();
       listeningRef.current = false;
       recognitionRef.current?.abort();
     };
@@ -1596,7 +1447,6 @@ export default function Home() {
     heartbeatState.marketSnapshot.sampledAt || heartbeatState.marketSnapshot.indexUpdatedAt,
   );
 
-  const selectedNativeVoice = resolveNativeVoice(nativeVoices, nativeChoice);
 
   return (
     <main className={`varyn-shell is-${state} ${isFullscreen ? "is-fullscreen" : ""}`}>
@@ -1933,61 +1783,21 @@ export default function Home() {
           </div>
           <div className="voice-output">
             <div className="voice-field">
-              <label htmlFor="varyn-voice-mode">Speech mode</label>
-              <select id="varyn-voice-mode" disabled={!voicePreferencesReady} value={voiceModeOutput} onChange={(event) => changeOutputMode(event.target.value)}>
-                <option value="fast">Fast Voice</option>
-                <option value="neural">Neural Voice</option>
-                {CLOUD_VOICE_ENABLED && <option value="cloud">Cloud Voice</option>}
-                <option value="off">Off</option>
+              <label htmlFor="varyn-cloud-voice">Speech output</label>
+              <select id="varyn-cloud-voice" disabled={!voicePreferencesReady} value={cloudProfile}
+                aria-describedby="varyn-speech-privacy" onChange={(event) => changeCloudProfile(event.target.value)}>
+                {Object.entries(CLOUD_VOICES).map(([id, profile]) => <option key={id} value={id}>{profile.label}</option>)}
+                <option value="off">Off · Text only</option>
               </select>
             </div>
-            {voiceModeOutput === "fast" && (
-              <div className="voice-field">
-                <label htmlFor="varyn-native-voice">American English voice</label>
-                <select id="varyn-native-voice" value={nativeChoice || (selectedNativeVoice ? nativeVoiceKey(selectedNativeVoice) : "")} onChange={(event) => changeNativeVoice(event.target.value)}>
-                  <option value="" disabled>Select a voice</option>
-                  {nativeChoice && !selectedNativeVoice && <option value={nativeChoice} disabled>Saved voice unavailable</option>}
-                  {nativeVoices.map((voice) => <option key={nativeVoiceKey(voice)} value={nativeVoiceKey(voice)}>{voice.name} · {voice.localService ? "On device" : "Remote"}</option>)}
-                </select>
-              </div>
+            {cloudProfile !== "off" && (
+              <button className="control-button" type="button" disabled={!voicePreferencesReady || voiceOutputBusy || !cloudPlaybackSupported}
+                onClick={previewVoice}>Preview voice</button>
             )}
-            {voiceModeOutput === "neural" && (
-              <div className="voice-field">
-                <label htmlFor="varyn-voice-profile">Neural voice</label>
-                <select id="varyn-voice-profile" value={voiceProfile} onChange={(event) => changeVoiceProfile(event.target.value)}>
-                  {Object.entries(VOICE_PROFILES).map(([id, profile]) => <option key={id} value={id}>{profile.label}</option>)}
-                </select>
-              </div>
-            )}
-            {voiceModeOutput === "cloud" && CLOUD_VOICE_ENABLED && (
-              <div className="voice-field">
-                <label htmlFor="varyn-cloud-voice">Cloud voice</label>
-                <select id="varyn-cloud-voice" value={cloudProfile} onChange={(event) => changeCloudProfile(event.target.value)}>
-                  {Object.entries(CLOUD_VOICES).map(([id, profile]) => <option key={id} value={id}>{profile.label}</option>)}
-                </select>
-              </div>
-            )}
-            {voiceModeOutput !== "off" && (
-              <button className="control-button" type="button" disabled={!voicePreferencesReady || voiceOutputBusy ||
-                (voiceModeOutput === "fast" ? !selectedNativeVoice : voiceModeOutput === "cloud"
-                  ? !ownerAuthenticated || !cloudPlaybackSupported : !voicePlaybackSupported)} onClick={previewVoice}>
-                Preview voice
-              </button>
-            )}
-            <span role="status" className="voice-output-status">
-              {voiceOutputStatus || (voiceModeOutput === "off" ? "Speech output is off." : voiceModeOutput === "fast"
-                ? nativeDiscovery === "unsupported" ? "Browser speech is unavailable. Text chat is available."
-                  : selectedNativeVoice
-                    ? selectedNativeVoice.localService ? "Speech runs on this device." : "Your browser sends spoken text to its speech service."
-                    : nativeDiscovery === "searching" ? "Finding American English voices…" : nativeChoice ? "Saved voice unavailable. Choose another voice or use text chat." : nativeVoices.length ? "Select an American English voice to enable speech." : "No American English voices are available. Text chat is available."
-                : voiceModeOutput === "cloud"
-                  ? !ownerAuthenticated ? "Sign in to use Cloud Voice."
-                    : !cloudPlaybackSupported ? "Cloud Voice is unavailable in this browser. Text chat is available."
-                      : "Spoken text is sent to OpenRouter and Fish Audio."
-                  : !voicePlaybackSupported ? "Neural speech is unavailable. Text chat is available."
-                  : voiceReadiness && (voiceReadiness.profile === voiceProfile || !voiceReadiness.profile)
-                    ? voiceReadiness.state === "Ready" ? "Voice ready" : voiceReadiness.state
-                    : "Runs on this device. First use may download about 117 MB." )}
+            <span id="varyn-speech-privacy" role="status" className="voice-output-status">
+              {voiceOutputStatus || (cloudProfile === "off" ? "Speech output is off."
+                : !cloudPlaybackSupported ? "Cloud Voice is unavailable in this browser. Text chat is available."
+                  : "Spoken replies are sent to OpenRouter and Fish Audio.")}
             </span>
           </div>
           {voiceError && <p className="voice-error" role="alert">{voiceError}</p>}

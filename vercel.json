@@ -2,7 +2,8 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "git": {
     "deploymentEnabled": {
-      "fix/reasoning-availability": false
+      "fix/reasoning-availability": false,
+      "development/fish-conversation": false
     }
   }
 }

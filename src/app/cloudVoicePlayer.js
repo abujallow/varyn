@@ -20,24 +20,26 @@ export function createCloudVoicePlayer(browser = window) {
     active = undefined;
   }
 
-  async function render(part, profile, signal) {
-    const response = await browser.fetch("/api/varyn/voice", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: part.text, profile }),
-      signal,
-    });
-    if (response.status === 429) throw new Error("Cloud Voice is busy. Fast Voice and text chat are available.");
-    if (!response.ok || response.headers.get("content-type") !== "audio/mpeg") {
-      throw new Error("Cloud Voice is unavailable. Fast Voice and text chat are available.");
+  async function render(part, profile, signal, authorization) {
+    const response = authorization
+      ? await browser.fetch("/api/varyn/voice", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: part.text, ...authorization }),
+        signal,
+      })
+      : await browser.fetch("/voice/" + profile + ".mp3", { signal });
+    if (response.status === 429) throw new Error("Cloud Voice is busy. Text chat is still available.");
+    if (!response.ok || !/^audio\/mpeg(?:;|$)/i.test(response.headers.get("content-type") || "")) {
+      throw new Error("Cloud Voice is unavailable. Text chat is still available.");
     }
     const encoded = await response.arrayBuffer();
     signal.throwIfAborted();
     return context.decodeAudioData(encoded);
   }
 
-  async function play(parts, profile, onState) {
+  async function play(parts, profile, onState, authorization) {
     cancel();
     if (!context) throw new Error("Select Preview voice to enable playback.");
     const controller = new AbortController();
@@ -48,7 +50,7 @@ export function createCloudVoicePlayer(browser = window) {
     const next = async () => {
       const { value, done } = reader ? await reader.read() : iterator.next();
       if (done || signal.aborted) return null;
-      return { part: value, audio: render(value, profile, signal).then((buffer) => ({ buffer }), (error) => ({ error })) };
+      return { part: value, audio: render(value, profile, signal, authorization).then((buffer) => ({ buffer }), (error) => ({ error })) };
     };
     const stopFeed = () => reader?.cancel().catch(() => {});
     signal.addEventListener("abort", stopFeed, { once: true });

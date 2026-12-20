@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from cloud_voice import issue_voice_turn, router as voice_router
 from agent_core import run_agent_turn, run_agent_turn_stream
 from audit import get_audit_logger
 from cfpb import cfpb_status, get_complaint_signal
@@ -43,6 +44,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Varyn Local Agent", version="0.3.0", lifespan=lifespan)
 app.middleware("http")(enforce_request_security)
+app.include_router(voice_router)
 
 runtime_public = public_settings()["runtime"]
 frontend_port = int(runtime_public["frontend_port"])
@@ -87,6 +89,7 @@ class ChatRequest(BaseModel):
     message: str
     session_id: str = "local-preview"
     source: str = "typed"
+    voice_profile: str | None = None
 
 
 class SessionRequest(BaseModel):
@@ -501,13 +504,16 @@ def chat_stream(payload: ChatRequest, request: Request):
     message = payload.message.strip()
     if not message:
         raise HTTPException(status_code=400, detail="No message provided.")
+    role = request_role(request)
+    turn = issue_voice_turn(payload.session_id, role, payload.voice_profile)
     return StreamingResponse(
-        stream_chat_events(payload, message, request_role(request)),
+        stream_chat_events(payload, message, role),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
             "X-Accel-Buffering": "no",
             "Connection": "keep-alive",
+            **({"X-Varyn-Voice-Turn": turn} if turn else {}),
         },
     )
 

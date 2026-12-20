@@ -8,10 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
-    "preview": "powershell -ExecutionPolicy Bypass -File ./preview-varyn.ps1",
-    "voice:build": "node scripts/build-voice.mjs",
-    "prebuild": "npm run voice:build",
-    "predev": "npm run voice:build"
+    "preview": "powershell -ExecutionPolicy Bypass -File ./preview-varyn.ps1"
   },
   "dependencies": {
     "@upstash/ratelimit": "^2.0.7",
@@ -26,16 +23,6 @@
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
     "tailwindcss": "^4",
-    "vitest": "4.1.12",
-    "kokoro-js": "1.2.1",
-    "esbuild": "0.28.2"
-  },
-  "overrides": {
-    "@huggingface/transformers": {
-      "sharp": "0.35.6"
-    },
-    "onnxruntime-node": {
-      "tar": "8.1.8"
-    }
+    "vitest": "4.1.12"
   }
 }

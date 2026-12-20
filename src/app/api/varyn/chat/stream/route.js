@@ -35,6 +35,7 @@ export async function POST(req) {
           message,
           session_id: access.sessionId,
           source: body.source || "typed",
+          voice_profile: ["hannah", "adrian"].includes(body.voiceProfile) ? body.voiceProfile : null,
         }),
         cache: "no-store",
         signal: controller.signal,
@@ -51,6 +52,8 @@ export async function POST(req) {
       status: response.status,
       headers: {
         ...access.rateLimitHeaders,
+        ...(response.headers.has("X-Varyn-Voice-Turn")
+          ? { "X-Varyn-Voice-Turn": response.headers.get("X-Varyn-Voice-Turn") } : {}),
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache, no-transform",
         "X-Accel-Buffering": "no",
