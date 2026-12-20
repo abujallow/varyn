@@ -1,5 +1,9 @@
 # Varyn recovery checkpoint
 
+## Public Fish Audio release
+
+GitHub and local main are aligned at ccbe10f. Render Free is live at dep-dcjhuqss728c738fhd0g and Vercel production is Ready at dpl_84iwdN26n6UEziw7i4TLHJH73Sso. The prior rollback targets remain available at Render dep-dcjbss8n74is73bab4tg and Vercel dpl_7WXZ8T9q6njP5voPiwLJe8LVuyMC. Live speech, migration, request protection, ticker recovery, and the dated AAPL tool check passed. The owner reported written approval for public non-monetized portfolio use. [Operational handover](VARYN_OPERATIONS.md#current-production-voice-and-reasoning-release)
+
 ## December 19 backend-only reasoning release
 
 Render Free deployment `dep-dcjbss8n74is73bab4tg` is live on `3f3ba2d`. The verified rollback is `dep-dcg54pivcj2c73d0af2g` at `658c993`. The public runtime config confirmed Lightning followed by Super VL. Vercel stayed Ready on `dpl_7WXZ8T9q6njP5voPiwLJe8LVuyMC` at `49f2d28`. GitHub and the local `fix/reasoning-availability` branch retain the pinned Render source and a guard preventing Vercel builds from that branch. GitHub and local `main` remain aligned at the live frontend revision.

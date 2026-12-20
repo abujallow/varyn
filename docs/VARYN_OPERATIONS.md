@@ -1,5 +1,13 @@
 # Varyn operational stabilization
 
+## Current production voice and reasoning release
+
+- Render Free and Vercel production both run source ccbe10f. Render deployment dep-dcjhuqss728c738fhd0g went live first. Vercel deployment dpl_84iwdN26n6UEziw7i4TLHJH73Sso followed the fast-forward of GitHub main. The active local checkout matches GitHub main. This post-release evidence lives on the guarded release branch to avoid a second production build.
+- Live browser checks confirmed Hannah as the default, both approved voices playing, Adrian persisting across refresh, Off skipping speech, Stop speaking, and the anonymous ten-per-hour chat limit. An unrelated session could not use the voice turn. Adrian started 3.66 seconds after the first speakable text on the sampled production turn. No legacy engine assets were requested. Live fallback was covered by isolated fixtures rather than inducing a production outage. The test used typed input. Physical microphone capture and speaker acoustics were not rechecked.
+- Render health, proxied config, heartbeat and telemetry returned 200. Direct protected routes remained blocked, the legacy owner cookie returned 403, and a bad current signature stayed anonymous. During startup the market ticker reported no quotes as available. It recovered to six dated quotes, and a native Lightning tool call returned Yahoo Finance's December 18 AAPL daily close with its source and low-confidence disclosure. Stooq is still unconfigured.
+- Rollback is available to Vercel dpl_7WXZ8T9q6njP5voPiwLJe8LVuyMC at 49f2d28 and Render dep-dcjbss8n74is73bab4tg at 3f3ba2d. Restore Vercel first to keep the legacy frontend compatible with either backend. Then roll back Render if its changes need to be reverted. Leave the legacy-cookie firewall, Cloudflare, cron, and memory settings in place.
+- Fish Audio permission is scoped to the public, non-monetized Varyn portfolio and the approved Hannah and Adrian references through free OpenRouter routes, as reported by the owner. [Voice release details](VARYN_VOICE_CONSISTENCY.md#public-fish-audio-release-candidate)
+
 ## Current production reasoning release
 
 - **Render Free** is live at `3f3ba2d` on `dep-dcjbss8n74is73bab4tg`. The manual build completed in 1m 10s. Render's environment showed no model override, linked environment group, or Gemini key. The Vercel-proxied configuration confirmed OpenRouter with `nvidia/nemotron-3.5-lightning:free` then `nvidia/nemotron-3.5-super-vl:free`. Both verified $0 routes currently use Nvidia.
