@@ -84,3 +84,7 @@ No deletions, new credentials, schedules, production deploys, or memory writes w
 This candidate consolidates the reasoning release and the approved Fish Audio voices. The owner reports written permission for public non-monetized Varyn portfolio use. See [the voice brief](VARYN_VOICE_CONSISTENCY.md#public-fish-audio-release-candidate) for scope, profile migration, and isolated validation.
 
 Deploy Render Free first with the current proxy, provider, Upstash and cron settings. Verify health, the primary reasoning chain, and the protected voice route before advancing GitHub main to trigger Vercel. The preceding verified Render deployment is `dep-dcjbss8n74is73bab4tg` at `3f3ba2d`. The preceding verified Vercel production deployment is `dpl_7WXZ8T9q6njP5voPiwLJe8LVuyMC` at `49f2d28`. If needed, restore Vercel first and then roll back Render. The old frontend is compatible with the new backend during cutover.
+
+## Risk memo release checkpoint
+
+Render is Live on rollback deployment `dep-dcle0a49v7es73cvv5u0` at `ccbe10f`, restored from `dep-dcjhuqss728c738fhd0g`. Vercel is Ready on `dpl_84iwdN26n6UEziw7i4TLHJH73Sso`. GitHub main and the active production checkout match `ccbe10f`. The memo candidate `fb67a3f` is held on `development/risk-memo-evidence` pending primary SEC filing validation on Render. Core public service and voice smoke checks passed after rollback. [Acceptance and rollback evidence](VARYN_RISK_MEMO_REVIEW.md#production-acceptance-stopped-and-rolled-back)
