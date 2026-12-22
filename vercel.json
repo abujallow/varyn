@@ -5,7 +5,8 @@
     "deploymentEnabled": {
       "fix/reasoning-availability": false,
       "development/fish-conversation": false,
-      "development/risk-memo-evidence": false
+      "development/risk-memo-evidence": false,
+      "validation/render-sec-memo": false
     }
   }
 }
