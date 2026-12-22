@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -706,6 +708,15 @@ def sec_status(config: dict | None = None) -> dict:
     }
 
 
+def sec_user_agent(config: dict) -> str:
+    contact = os.getenv("VARYN_SEC_CONTACT_EMAIL", "").strip()
+    if not contact:
+        return config["user_agent"]
+    if not re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", contact):
+        raise ValueError("VARYN_SEC_CONTACT_EMAIL must be a single contact email address.")
+    return f"Varyn Risk Intelligence/0.1 {contact}"
+
+
 def request_sec_bytes(url: str, config: dict, *, limit: int) -> bytes:
     """Read a bounded filing using the same SEC identification and request pacing."""
     global _LAST_REQUEST_AT
@@ -713,7 +724,7 @@ def request_sec_bytes(url: str, config: dict, *, limit: int) -> bytes:
         wait_seconds = config["request_interval_seconds"] - (time.monotonic() - _LAST_REQUEST_AT)
         if wait_seconds > 0:
             time.sleep(wait_seconds)
-        request = Request(url, headers={"User-Agent": config["user_agent"], "Accept-Encoding": "identity"})
+        request = Request(url, headers={"User-Agent": sec_user_agent(config), "Accept-Encoding": "identity"})
         try:
             with urlopen(request, timeout=min(config["request_timeout_seconds"], 8)) as response:
                 content = response.read(limit + 1)
@@ -734,7 +745,7 @@ def request_json(url: str, config: dict, *, track_health: bool) -> dict:
         request = Request(
             url,
             headers={
-                "User-Agent": config["user_agent"],
+                "User-Agent": sec_user_agent(config),
                 "Accept": "application/json",
                 "Accept-Encoding": "identity",
                 "Host": "data.sec.gov" if "data.sec.gov" in url else "www.sec.gov",
