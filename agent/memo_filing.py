@@ -8,6 +8,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from urllib.error import HTTPError
 
 from market_data_store import atomic_write_json, read_json, utc_now
 from sec_edgar import SEC_DIR, SUBMISSIONS_DIR, fetch_submissions, load_sec_config, request_sec_bytes
@@ -113,6 +114,9 @@ def bank_filing(fundamentals, generated_at):
             Path(temporary.name).replace(cache)
             atomic_write_json(cache.with_suffix(".json"), {"retrieved_at": retrieved})
         return True, rows, "" if rows else "Bank filing contained no validated mapped observations."
+    except HTTPError as error:
+        error.close()
+        return True, (), f"SEC primary filing request returned HTTP {error.code}."
     except (OSError, ValueError, ET.ParseError):
         return True, (), "Bank filing was unavailable or its structured disclosures could not be validated."
 

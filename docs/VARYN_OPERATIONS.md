@@ -88,3 +88,5 @@ Deploy Render Free first with the current proxy, provider, Upstash and cron sett
 ## Risk memo release checkpoint
 
 Render is Live on rollback deployment `dep-dcle0a49v7es73cvv5u0` at `ccbe10f`, restored from `dep-dcjhuqss728c738fhd0g`. Vercel is Ready on `dpl_84iwdN26n6UEziw7i4TLHJH73Sso`. GitHub main and the active production checkout match `ccbe10f`. The memo candidate `fb67a3f` is held on `development/risk-memo-evidence` pending primary SEC filing validation on Render. Core public service and voice smoke checks passed after rollback. [Acceptance and rollback evidence](VARYN_RISK_MEMO_REVIEW.md#production-acceptance-stopped-and-rolled-back)
+
+The isolated Oregon Render probe confirmed the original SEC filing request was rejected as an undeclared automated tool. The candidate now supports `VARYN_SEC_CONTACT_EMAIL` in service-scoped environment settings. Hosted verification is pending owner configuration of a real project contact on the validation service. [Diagnostic and next steps](VARYN_RISK_MEMO_REVIEW.md#sec-primary-document-diagnostic)
