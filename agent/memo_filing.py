@@ -45,7 +45,10 @@ def number(value):
     if value is None or isinstance(value, bool):
         return None
     try:
-        result = Decimal(str(value).strip().replace(",", ""))
+        text = str(value).strip().replace(",", "")
+        if text.startswith("(") and text.endswith(")"):
+            text = "-" + text[1:-1].strip()
+        result = Decimal(text)
         return result if result.is_finite() else None
     except InvalidOperation:
         return None
@@ -148,6 +151,18 @@ def parse_bank_filing(content, cik, period, filed, accession, form, url, retriev
     units = {node.get("id"): node.findtext("./{*}measure") for node in root.findall(".//{*}unit")}
     lookup = {concept: (code, label, kind) for code, (label, concept, kind) in CONCEPTS.items()}
     facts, capacity = {}, []
+    debt_labels = {}
+    for tr in root.findall(".//{*}tr"):
+        cells = tr.findall("./{*}td")
+        if not cells:
+            continue
+        label = cell_text(cells[0]).lower()
+        for node in tr.findall(".//{*}nonFraction"):
+            if node.get("name") == "us-gaap:LongTermDebt":
+                if label in {"total borrowed funds", "borrowed funds"}:
+                    debt_labels[node] = ("B28", "Total borrowed funds")
+                elif re.match(r"^long-term (?:borrowings|debt)(?:\s*\(.*\))?$", label):
+                    debt_labels[node] = ("B13", "Long-term borrowings")
 
     def add(code, label, unit, value, start, end, concept, *, fact_id=None, scope="Consolidated registrant",
             scenario=False, comparison_basis=None):
@@ -176,6 +191,11 @@ def parse_bank_filing(content, cik, period, filed, accession, form, url, retriev
         value = value.scaleb(int(scale)) * (-1 if node.get("sign") == "-" else 1)
         if mapping and not members:
             code, label, kind = mapping
+            if code == "B13":
+                if node not in debt_labels:
+                    continue
+                code, label = debt_labels[node]
+                name += f"; filed row: {label}"
             if bool(start) == (kind == "duration"):
                 add(code,label,"USD",value,start,end,name,fact_id=node.get("id"))
         elif (name == "us-gaap:LineOfCreditFacilityCurrentBorrowingCapacity" and len(members) == 1
@@ -200,6 +220,21 @@ def add_bank_tables(root, period, add, facts):
     if not end or end.month < 3:
         return
     date_label = f"{end:%B} {end.day}, {end.year}"
+    if end.month < 4:
+        prior_end = date(end.year - 1, 12, 31)
+    else:
+        prior_end = date(end.year, end.month - 3, monthrange(end.year, end.month - 3)[1])
+    year_end = date(end.year - 1, end.month, monthrange(end.year - 1, end.month)[1])
+
+    def date_heading(day):
+        return f"{day:%B} {day.day}"
+
+    def add_margin(values, dates, reference):
+        for finish, value in zip(dates, values):
+            first = finish.replace(month=finish.month - 2, day=1)
+            add("B19","Net interest margin (taxable-equivalent basis)","%",number(value),first.isoformat(),
+                finish.isoformat(),reference)
+
     for table in root.findall(".//{*}table"):
         rows = [[cell_text(cell) for cell in tr if cell.tag.rsplit("}", 1)[-1] in {"td", "th"}]
                 for tr in table.findall("./{*}tr") + table.findall("./{*}tbody/{*}tr")]
@@ -219,19 +254,27 @@ def add_bank_tables(root, period, add, facts):
         nim = row_map.get("Net interest margin", [])
         if (len(nim) == 4 and "Three Months Ended" in head and "Nine Months Ended" in head
                 and date_label.replace(" ", "") in head.replace(" ", "") and "Taxable-equivalent adjustment (a)" in row_map):
-            prior_month = (end.month - 4) % 12 + 1
-            prior_year = end.year - int(end.month <= 3)
-            prior_end = date(prior_year, prior_month, monthrange(prior_year, prior_month)[1])
-            for finish, value in ((end,nim[0]),(prior_end,nim[1])):
-                first = date(finish.year - int(finish.month < 3),(finish.month - 3) % 12 + 1,1)
-                add("B19","Net interest margin (taxable-equivalent basis)","%",number(value),first.isoformat(),
-                    finish.isoformat(),"MD&A Results of Operations: quarterly and year-to-date comparison")
+            add_margin(nim[:2],(end,prior_end),"MD&A Results of Operations: quarterly taxable-equivalent margin")
+        # Other filings provide the quarterly comparisons in a financial highlights table.
+        highlights = row_map.get("Net interest margin (non-GAAP) (a)", [])
+        headers = [[date_heading(end),date_heading(prior_end),date_heading(year_end),date_heading(end),date_heading(year_end)],
+                   [str(end.year),str(prior_end.year),str(year_end.year),str(end.year),str(year_end.year)]]
+        if (len(highlights) == 5 and compact[2:4] == headers and "Three months ended Nine months ended" in head
+                and ["Performance Ratios"] in compact):
+            add_margin(highlights[:3],(end,prior_end,year_end),"MD&A Consolidated Financial Highlights: quarterly taxable-equivalent margin (non-GAAP)")
         if "Calculated Percentage Change" in head and "Projected Net Interest Income" in head and date_label in head:
             for code, shock in (("B22", "+200 basis points"), ("B23", "-200 basis points")):
                 values = row_map.get(shock) or []
                 if len(values) == 2:
                     add(code,f"Projected NII change, {shock} gradual parallel shock","%",number(values[0]),None,period,
                         "MD&A Interest Rate Sensitivity: 12-month forward-rate baseline; gradual parallel first-year scenario",scenario=True)
+        if (date_label in head and "Net Interest Income Sensitivity Simulation (a)" in head
+                and "Effect on NII in first year from shocked interest rate:" in head):
+            for code, direction, shock in (("B22", "increase", "+200 bp"), ("B23", "decrease", "-200 bp")):
+                values = row_map.get(f"200 basis point instantaneous {direction}", [])
+                if len(values) == 2:
+                    add(code,f"Projected NII change, {shock} instantaneous shock","%",number(values[0]),None,period,
+                        "MD&A Net Interest Income Sensitivity Simulation: instantaneous shock; first-year model result",scenario=True)
         if date_label in head and "Outstanding" in head and "Criticized Nonaccrual" in head:
             values = row_map.get("Total commercial real estate") or []
             if len(values) == 8:

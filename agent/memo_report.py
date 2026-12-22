@@ -20,7 +20,7 @@ MONEY = "USD"
 BANK_GROUPS = (
     ("Capital and earnings", ("B16", "B17", "B18", "B25", "D04", "B01", "B02", "B19", "B03", "B04", "B14", "B15")),
     ("Credit quality", ("B05", "B06", "B07", "B24", "D01")),
-    ("Funding and liquidity", ("B08", "B09", "B10", "B11", "B12", "B13", "B21", "B26", "B27")),
+    ("Funding and liquidity", ("B08", "B09", "B10", "B11", "B12", "B13", "B28", "B21", "B26", "B27")),
     ("Management interest-rate scenarios", ("B22", "B23")),
 )
 CORPORATE_LABELS = {
@@ -62,6 +62,7 @@ class Finding:
     interpretation: str
     limitations: str
     citations: tuple[str, ...]
+    summary: str | None = None
 
 @dataclass(frozen=True, slots=True)
 class Coverage:
@@ -112,6 +113,13 @@ def value_display(value, unit, *, signed=False):
         suffix = {"%": "%", "pp": " pp", "ratio": "x"}[unit]
         return f"{sign}{value:,.2f}" + suffix
     return sign + (f"{value:,.0f}" if value == value.to_integral_value() else f"{value:,.3f}".rstrip("0").rstrip("."))
+
+def change_display(current, prior):
+    delta = current.value - prior.value
+    change = value_display(delta, "pp" if current.unit == "%" else current.unit, signed=True)
+    if current.unit == "USD" and prior.value > 0 and current.value >= 0 and delta:
+        change += f" ({value_display(delta / prior.value * 100, '%', signed=True)})"
+    return change
 
 def period_display(row):
     if row.start:
@@ -371,12 +379,14 @@ def build_report(symbol, generated_at, market, fundamentals, macro, regulatory, 
         if not comparable:
             return
         labels = {"P": "prior quarter","Y":"prior year"}
-        text = f"{current.metric} was {value_display(current.value,current.unit)} ({period_display(current)})."
+        current_value = value_display(current.value,current.unit)
+        text = f"Reported {current.metric[0].lower() + current.metric[1:]}: {current_value} ({period_display(current)})."
         for prior in comparable:
-            delta_unit = "pp" if current.unit == "%" else current.unit
-            text += (f" {labels[prior.id[-1]].capitalize()} {value_display(prior.value,prior.unit)} ({period_display(prior)}); "
-                     f"change {value_display(current.value-prior.value,delta_unit,signed=True)} (current minus comparator).")
-        findings.append(Finding(heading,text,meaning,limit,(current.id,*(r.id for r in comparable))))
+            text += (f" Compared with {value_display(prior.value,prior.unit)} in the {labels[prior.id[-1]]} "
+                     f"({period_display(prior)}), the change was {change_display(current,prior)}.")
+        changes = " and ".join(f"{change_display(current,r)} versus the {labels[r.id[-1]]}" for r in comparable)
+        summary = f"{current_value}, {changes}."
+        findings.append(Finding(heading,text,meaning,limit,(current.id,*(r.id for r in comparable)),summary))
 
     if bank:
         compare("Credit | nonaccrual loans",banks.get("B05",()),"B05-I",
@@ -385,6 +395,9 @@ def build_report(symbol, generated_at, market, fundamentals, macro, regulatory, 
         compare("Earnings | quarterly net income",banks.get("B01",()),"B01-Q",
                 "Quarter-to-quarter or annual comparisons inform the earnings available to absorb credit costs.",
                 "Compare recurring earnings and expense drivers before extrapolating. The nine-month figure covers a different period.")
+        compare("Earnings | net interest margin",banks.get("B19",()),"B19-Q",
+                "The taxable-equivalent margin measures net interest income relative to average earning assets.",
+                "The comparison does not isolate changes in funding costs, asset mix or repricing.")
         if banks.get("D04"):
             requirement, headroom = banks["D04"]
             cap=bank_by_id["B16-I"]
@@ -394,29 +407,49 @@ def build_report(symbol, generated_at, market, fundamentals, macro, regulatory, 
                 "The comparison quantifies how far reported capital stood from the filed regulatory requirement.",
                 "This snapshot uses reported risk-weighted assets and does not establish stress or internal target headroom.",
                 (cap.id,requirement.id,headroom.id)))
-        if all(c in bank_by_id for c in ("B08-I","B12-I","B13-I")) and not fundamentals.get("stale"):
-            deposits, short, long = (bank_by_id[c] for c in ("B08-I","B12-I","B13-I"))
-            if len({(r.scope,r.end,r.unit) for r in (deposits, short, long)}) == 1:
+        deposits = bank_by_id.get("B08-I")
+        if deposits and deposits.freshness != "Stale":
+            borrowing_ids = ("B28-I",) if "B28-I" in bank_by_id else ("B12-I","B13-I")
+            borrowings = [bank_by_id[c] for c in borrowing_ids if c in bank_by_id
+                          and (bank_by_id[c].scope,bank_by_id[c].end,bank_by_id[c].unit) ==
+                              (deposits.scope,deposits.end,deposits.unit)]
+            if borrowings:
                 deposit_comparators = [r for r in banks.get("B08", ()) if r.id in {"B08-I-P", "B08-I-Y"}]
                 comparison = " ".join(
-                    f"Deposits were {value_display(r.value, 'USD')} on {r.end}; "
-                    f"change {value_display(deposits.value-r.value, 'USD', signed=True)} (current minus comparator)."
+                    f"Deposits were {value_display(r.value, 'USD')} on {r.end}, a change of {change_display(deposits,r)}."
                     for r in deposit_comparators
                 )
+                amounts = ", ".join([f"{value_display(deposits.value,'USD')} in deposits", *(
+                    f"{value_display(r.value,'USD')} in {r.metric.lower()}" for r in borrowings)])
                 findings.append(Finding("Funding | deposit and borrowing mix",
-                    (f"Reported balances on {deposits.end} were {value_display(deposits.value,'USD')} of deposits, "
-                     f"{value_display(short.value,'USD')} of short-term borrowings and {value_display(long.value,'USD')} of long-term borrowings. "
-                     + comparison).strip(),
-                    "Short-term funding and deposit runoff drive the timing of liquidity needs.",
-                    "Ending balances do not establish unencumbered liquidity, maturity concentrations or stress coverage.",
-                    (deposits.id,short.id,long.id,*(r.id for r in deposit_comparators))))
+                    (f"As of {deposits.end}: {amounts}. " + comparison).strip(),
+                    "The funding mix identifies balances to test against deposit runoff and debt maturities.",
+                    "Reported balances do not isolate acquisitions or establish available collateral, maturities or stressed outflows.",
+                    (deposits.id,*(r.id for r in borrowings),*(r.id for r in deposit_comparators)),
+                    amounts[0].upper() + amounts[1:] + "."))
+        uninsured, liquidity = (bank_by_id.get(c) for c in ("B26-I","B27-I"))
+        if (uninsured and liquidity and uninsured.freshness != "Stale" and liquidity.freshness != "Stale"
+                and (uninsured.scope,uninsured.end) == (liquidity.scope,liquidity.end)):
+            coverage_value = value_display(liquidity.value,"%")
+            facts = (f"Management reported liquidity sources equal to about {coverage_value} of uncollateralized "
+                     f"uninsured deposits and estimated {value_display(uninsured.value,'USD')} in total uninsured deposits.")
+            findings.append(Finding("Liquidity | disclosed coverage",f"As of {liquidity.end}, {facts[0].lower() + facts[1:]}",
+                "The disclosed measure compares available funding sources with a subset of uninsured deposits.",
+                "The coverage denominator excludes collateralized uninsured deposits. The measure does not establish coverage of modeled outflows.",
+                (liquidity.id,uninsured.id),f"Reported sources covered about {coverage_value} of uncollateralized uninsured deposits."))
+        rise, fall = (bank_by_id.get(c) for c in ("B22-I","B23-I"))
+        if (rise and fall and all(r.kind == "Management scenario" and r.freshness != "Stale" for r in (rise,fall))
+                and (rise.scope,rise.end,rise.detail) == (fall.scope,fall.end,fall.detail)):
+            shocks = "gradual parallel" if "gradual parallel" in rise.detail else "instantaneous"
+            summary = (f"Management modeled first-year net interest income changes of {value_display(rise.value,'%',signed=True)} "
+                       f"under a +200 bp {shocks} shock and {value_display(fall.value,'%',signed=True)} under a -200 bp shock.")
+            findings.append(Finding("Interest rates | management scenarios",f"At {rise.end}, {summary[0].lower() + summary[1:]}",
+                "The paired shocks show how modeled earnings responded to the direction of the rate change.",
+                "These are reported scenarios rather than forecasts or Varyn stress tests. Results depend on modeled funding and repricing assumptions.",
+                (rise.id,fall.id),summary))
         sections = [(title,tuple(row for key in ids for row in banks.get(key,()))) for title,ids in BANK_GROUPS]
         if not bank_facts:
             # A failed filing download should not suppress safe, generic filing observations.
-            filed = corporate_evidence(fundamentals, cutoff)
-            partial = tuple(row for row in filed if row.id.startswith(("S02-", "S03-", "S04-")))
-            sections.insert(0,("Retained official fundamentals",partial))
-        if not bank_facts:
             filed = corporate_evidence(fundamentals, cutoff)
             partial = tuple(row for row in filed if row.id.startswith(("S02-", "S03-", "S04-")))
             sections.insert(0,("Retained official fundamentals",partial))
@@ -432,7 +465,7 @@ def build_report(symbol, generated_at, market, fundamentals, macro, regulatory, 
                 "Disclosed balances and facilities do not establish freely available collateral, entity-specific runoff or full maturity coverage.",
                 "Build a 30-day deposit runoff and debt maturity ladder by legal entity, after haircuts and encumbrance; escalate any uncovered cash outflow."),
             Coverage("Interest-rate sensitivity","Partial" if banks.get("B22") else "Unmapped",
-                "The filed management scenario uses projected net interest income under gradual parallel shocks. Deposit and repricing assumptions are uncertain."
+                "The filed scenario estimates first-year net interest income under specified rate shocks. Deposit and repricing assumptions remain unverified."
                 if banks.get("B22") else "Bank-specific scenario, baseline and assumptions were not validated.",
                 "Re-run earnings sensitivity with alternative deposit betas and funding mix; compare results with approved earnings-at-risk limits."),
         ]
@@ -481,6 +514,7 @@ def build_report(symbol, generated_at, market, fundamentals, macro, regulatory, 
          "Primary-source validation checks scope, units, filing metadata and period. It does not imply independent corroboration or present-day accuracy.",
          "Published Treasury spread and any same-date yield calculation are distinct. Macro conditions alone do not establish issuer-level risk.",
          "Amounts are displayed in compact units. The snapshot retains the exact filed numbers and derived calculation inputs.",
+         "Balance changes use current minus comparator. Relative change divides that difference by the positive comparator. Margin changes use percentage points.",
          "Review owners and dates were not provided. Follow-ups are proposed."),
     )
     validate_report(report)

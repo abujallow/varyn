@@ -64,6 +64,7 @@ def mtb_facts():
     ]
     facts = [f'<ix:nonFraction id="fact-{i}" name="us-gaap:{tag}" contextRef="{ctx}" scale="6" unitRef="usd">{value}</ix:nonFraction>'
              for i,(tag,ctx,value) in enumerate(selected)]
+    facts[6] = f"<table><tr><td>Long-term borrowings</td><td>{facts[6]}</td></tr></table>"
     nodes = []
     for uid,(start,end) in contexts.items():
         dimensions = "<x:segment><x:explicitMember>BankMember</x:explicitMember></x:segment>" if uid == "subsidiary" else ""
@@ -106,6 +107,8 @@ def test_mtb_material_values_periods_and_scope():
     assert rows["D02"].end!=rows["F04"].end
     assert rows["D03"].inputs==("C01","C02")
     assert report.findings[0].citations==("B05-I","B05-I-P","B05-I-Y")
+    assert "+$90M (+7.45%)" in report.findings[0].summary
+    assert "-$214M (-14.15%)" in report.findings[0].summary
     assert not any(ref.startswith(("M","C","F")) for finding in report.findings for ref in finding.citations)
 
 def test_exports_have_same_report_and_evidence_without_inference():
@@ -116,7 +119,8 @@ def test_exports_have_same_report_and_evidence_without_inference():
     bodies=(render_markdown(report), render_html(report), " ".join(" ".join(p.extract_text().split()) for p in pdf.pages))
     for text in bodies:
         for expected in (report.id, "Incomplete - no overall risk rating","$1.298B","$1.208B","$1.512B","$775M",
-                         "$2.257B","$167.510B","$6.373B","$13.648B","5:00 PM UTC","B05-I-Y","0.17 pp","0.16 pp"):
+                         "$2.257B","$167.510B","$6.373B","$13.648B","5:00 PM UTC","B05-I-Y","0.17 pp","0.16 pp",
+                         "+$90M (+7.45%)","Appendix A","Appendix B"):
             assert expected in text
         assert "current ratio" not in text.lower()
         assert "No separate AI narrative" in text
@@ -125,6 +129,47 @@ def test_exports_have_same_report_and_evidence_without_inference():
         annotation.get_object().get("/A",{}).get("/URI","").startswith(MTB_URL)
         for page in pdf.pages for annotation in page.get("/Annots",[])
     )
+    assert "[B05-I-P](#e-B05-I-P)" in bodies[0] and 'id="e-B05-I-P"' in bodies[0]
+    assert 'href="#e-B05-I-P"' in bodies[1] and 'id="e-B05-I-P"' in bodies[1]
+
+
+def test_pnc_alternate_bank_disclosures_preserve_scope_and_scenario():
+    # Selected cells and contexts from PNC's Q3 2026 10-Q. LongTermDebt tags total borrowed funds.
+    url = "https://www.sec.gov/Archives/edgar/data/713676/000162828026069377/pnc-20260930.htm"
+    filing = b"""<html xmlns:ix="urn:inline" xmlns:x="urn:instance">
+      <x:context id="c"><x:entity><x:identifier>713676</x:identifier></x:entity>
+      <x:period><x:instant>2026-09-30</x:instant></x:period></x:context>
+      <x:unit id="usd"><x:measure>iso4217:USD</x:measure></x:unit>
+      <table>
+        <tr><td>Total deposits</td><td><ix:nonFraction name="us-gaap:Deposits" contextRef="c" scale="6" unitRef="usd">466,362</ix:nonFraction></td></tr>
+        <tr><td>Total borrowed funds</td><td><ix:nonFraction name="us-gaap:LongTermDebt" contextRef="c" scale="6" unitRef="usd">79,757</ix:nonFraction></td></tr>
+      </table>
+      <table>
+        <tr></tr><tr><td>Three months ended</td><td>Nine months ended</td></tr>
+        <tr><td>September 30</td><td>June 30</td><td>September 30</td><td>September 30</td><td>September 30</td></tr>
+        <tr><td>2026</td><td>2026</td><td>2025</td><td>2026</td><td>2025</td></tr>
+        <tr><td>Performance Ratios</td></tr>
+        <tr><td>Net interest margin (non-GAAP) (a)</td><td>2.94</td><td>2.96</td><td>2.79</td><td>2.95</td><td>2.79</td></tr>
+      </table>
+      <table>
+        <tr><td>September 30, 2026</td><td>September 30, 2025</td></tr>
+        <tr><td>Net Interest Income Sensitivity Simulation (a)</td></tr>
+        <tr><td>Effect on NII in first year from shocked interest rate:</td></tr>
+        <tr><td>200 basis point instantaneous increase</td><td>(1.3)</td><td>1.8</td></tr>
+        <tr><td>200 basis point instantaneous decrease</td><td>(0.2)</td><td>(2.9)</td></tr>
+      </table>
+    </html>"""
+    facts = parse_bank_filing(filing,"713676","2026-09-30","2026-11-03","0001628280-26-069377","10-Q",url,None)
+    report = build_report("PNC",AS_OF,{},{"entity_name":"The PNC Financial Services Group, Inc."},{},{},
+                          bank=True,bank_facts=facts)
+    rows = {row.id:row for _,items in report.sections for row in items}
+    assert rows["B28-I"].value == 79_757_000_000 and "B13-I" not in rows
+    assert rows["B19-Q"].value == Decimal("2.94") and rows["B19-Q-P"].value == Decimal("2.96")
+    assert rows["B19-Q-Y"].value == Decimal("2.79") and "B19-YTD" not in rows
+    assert rows["B22-I"].value == Decimal("-1.3") and rows["B23-I"].value == Decimal("-0.2")
+    scenario = next(f for f in report.findings if f.citations == ("B22-I","B23-I"))
+    assert "instantaneous" in scenario.observation and "gradual" not in scenario.observation
+    assert "Retrieved: Not recorded" in render_markdown(report)
 
 def test_missing_and_invalid_evidence_withholds_assessment():
     report=build_report("MTB",AS_OF,{"found":True,"price":100,"change_percent":-0.42,"sampled_at":AS_OF},

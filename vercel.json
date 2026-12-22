@@ -1,9 +1,11 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "ignoreCommand": "case \"$(git log -1 --format=%s)\" in 'Release backend risk memo'|'Record backend risk memo verification') exit 0;; *) exit 1;; esac",
   "git": {
     "deploymentEnabled": {
       "fix/reasoning-availability": false,
-      "development/fish-conversation": false
+      "development/fish-conversation": false,
+      "development/risk-memo-evidence": false
     }
   }
 }

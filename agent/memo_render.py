@@ -11,7 +11,8 @@ from memo_report import DISCLAIMER, period_display, quality, timestamp, value_di
 
 COLUMNS = ("Metric / evidence", "Value", "Reporting or observation period", "Validation / freshness", "Reference")
 ASSESSMENT = "Assessment status"
-SOURCES = "Sources and methodology"
+EVIDENCE = "Appendix A — Supporting evidence"
+SOURCES = "Appendix B — Sources and methodology"
 
 def header_fields(report):
     return (
@@ -27,7 +28,7 @@ def evidence_cells(row):
 
 def finding_parts(finding):
     return (
-        ("Reported observation / comparison", finding.observation),
+        ("Source observation", finding.observation),
         ("Varyn interpretation", finding.interpretation),
         ("Limitation", finding.limitations),
     )
@@ -53,26 +54,35 @@ def source_groups(report):
         )
 
 def executive_lines(report):
-    return [(f.heading,f.observation,f.citations) for f in report.findings[:3]] or [
+    priority = {"Credit | nonaccrual loans": 0, "Liquidity | disclosed coverage": 1,
+                "Earnings | net interest margin": 2, "Funding | deposit and borrowing mix": 3,
+                "Interest rates | management scenarios": 4}
+    selected = sorted(report.findings,key=lambda f: priority.get(f.heading,5))[:3]
+    return [(f.heading,f.summary or f.observation,f.citations) for f in selected] or [
         ("Evidence coverage", "No material comparison met the source and period requirements.", ())
     ]
 
 def gap_priority(report):
+    if report.scope.startswith("Bank holding"):
+        return ("A rating requires verified loss migration, stressed liquidity by legal entity and applicable risk limits. "
+                "Reported balances and management scenarios provide partial coverage.")
     targets = report.coverage[:3]
     return " ".join(f"{x.area}: {x.gap}" for x in targets)
+
+def first_follow_up(report):
+    return next((c.next_action for c in report.coverage if c.area == "Funding and liquidity"),report.coverage[0].next_action)
 
 def escape_md(text):
     return str(text).replace("|", r"\|").replace("\n", " ")
 
 def render_markdown(report):
-    evidence = {r.id:r for _, rows in report.sections for r in rows}
-    refs = lambda ids: " ".join(f"[{ref}]({evidence[ref].url})" for ref in ids)
+    refs = lambda ids: " ".join(f"[{ref}](#e-{ref})" for ref in ids)
     out = [f"# Preliminary risk assessment — {report.company} ({report.symbol})","", "## Executive summary",""]
     out.extend(f"- **{name}** — {value}" for name,value in header_fields(report))
-    out += ["", DISCLAIMER, ""]
+    out += ["", DISCLAIMER, "", "### Material observations", ""]
     out.extend(f"- **{title}** — {observation} {refs(ids)}".rstrip() for title,observation,ids in executive_lines(report))
     out += ["", f"**Most consequential gaps** — {gap_priority(report)}",
-            f"**First follow-up** — {report.coverage[0].next_action}", "", "## Risk findings", ""]
+            f"**First follow-up** — {first_follow_up(report)}", "", "## Risk findings", ""]
     for f in report.findings:
         out += [f"### {f.heading}", "", *(f"**{name}** — {value}" for name,value in finding_parts(f)),
                 f"**Evidence** — {refs(f.citations)}", ""]
@@ -81,7 +91,7 @@ def render_markdown(report):
     out += ["## Coverage and follow-up", ""]
     for c in report.coverage:
         out += [f"- **{c.area} · {c.status}** — {c.gap} **Follow-up:** {c.next_action}"]
-    out += ["", "## Supporting evidence", ""]
+    out += ["", f"## {EVIDENCE}", ""]
     for title, rows in report.sections:
         if not rows:
             out += [f"### {title}", "", "No validated rows. See coverage and follow-up.", ""]
@@ -89,7 +99,8 @@ def render_markdown(report):
         out += [f"### {title}", "", "| " + " | ".join(COLUMNS) + " |", "| --- | ---: | --- | --- | --- |"]
         for row in rows:
             first, value, period, status, source = evidence_cells(row)
-            out += ["| " + " | ".join(map(escape_md,(first,value,period,status,f"[{row.id} – {source}]({row.url})"))) + " |"]
+            out += ["| " + " | ".join(map(escape_md,(f'<a id="e-{row.id}"></a>{first}',value,period,status,
+                                                     f"[{source}]({row.url})"))) + " |"]
         out.append("")
     out += [f"## {SOURCES}", "", *(f"{i}. **{ids}** — [{source}]({url}). {detail}"
               for i,(ids,source,url,detail) in enumerate(source_groups(report),1)),"",
@@ -102,7 +113,7 @@ def render_html(report):
     def labelled(name, value):
         return f"<p><strong>{escape(name)}</strong> — {escape(value)}</p>"
     fields = "".join(f"<dt>{escape(name)}</dt><dd>{escape(value)}</dd>" for name,value in header_fields(report))
-    executive = "".join(f"<li><strong>{escape(title)}</strong> — {escape(observation)} {refs(ids)}</li>"
+    executive = "".join(f"<li><strong>{escape(title)}</strong><span>{escape(observation)} {refs(ids)}</span></li>"
                         for title,observation,ids in executive_lines(report))
     findings = "".join(f"<article><h3>{escape(f.heading)}</h3>" +
                        "".join(labelled(n,v) for n,v in finding_parts(f)) +
@@ -123,7 +134,7 @@ def render_html(report):
                          f'{source} [{row.id}]</a></td></tr>')
         tables.append(f'<h3>{escape(title)}</h3><div class="table-scroll" tabindex="0" role="region" aria-label="{escape(title,quote=True)}">'
                       f'<table aria-label="{escape(title,quote=True)}"><thead><tr>{columns}</tr></thead><tbody>{"".join(cells)}</tbody></table></div>')
-    sources = "".join(f'<li><strong>{escape(ids)}</strong> — <a href="{escape(url,quote=True)}">{escape(source)}</a>. '
+    sources = "".join(f'<li>{refs(ids.split(", "))} — <a href="{escape(url,quote=True)}">{escape(source)}</a>. '
                       f'{escape(detail)}</li>' for ids,source,url,detail in source_groups(report))
     notes = "".join(f"<li>{escape(note)}</li>" for note in report.notes)
     title = f"{report.company} ({report.symbol})"
@@ -139,6 +150,8 @@ h3 {{ margin-top:1.15em; }} p,li,dd {{ line-height:1.5; }} p {{ margin:.55rem 0;
 a {{ color:#075b66; text-underline-offset:.17em; overflow-wrap:anywhere; }} nav {{ display:flex; gap:.9rem; flex-wrap:wrap; padding:0 0 1rem; }}
 dl {{ display:grid; grid-template-columns:max-content minmax(0,1fr); gap:.4rem .9rem; }} dd {{ margin:0; overflow-wrap:anywhere; }} dt {{ font-weight:650; }}
 article {{ padding:.5rem 0; border-top:1px solid #d5e0e8; }} li {{ margin:.4rem 0; }}
+.executive {{ list-style:none; padding:0; }} .executive li {{ border-left:3px solid #14716d; padding:.55rem .8rem; background:#edf5f4; margin:.65rem 0; }}
+.executive strong,.executive span {{ display:block; }} .next {{ border-top:1px solid #d5e0e8; padding-top:.6rem; }}
 .table-scroll {{ overflow-x:auto; border:1px solid #d5e0e8; border-radius:.4rem; }} table {{ min-width:37rem; width:100%; border-collapse:collapse; font-size:.9rem; }}
 td,th {{ padding:.55rem .6rem; text-align:left; vertical-align:top; border-bottom:1px solid #d5e0e8; }}
 thead {{ background:#eaf3f2; }} tr:target {{ background:#f7f0d5; }} .numeric {{ text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }}
@@ -146,12 +159,12 @@ footer {{ color:#455d70; }} @media(max-width:480px) {{ dl {{ grid-template-colum
 </style></head><body><main>
 <header><p>VARYN RISK INTELLIGENCE</p><h1>{escape(title)}</h1><p>{escape(DISCLAIMER)}</p></header>
 <nav aria-label="Report sections"><a href="#summary">Summary</a><a href="#findings">Findings</a><a href="#coverage">Coverage</a><a href="#evidence">Evidence</a><a href="#sources">Sources</a></nav>
-<section id="summary"><h2>Executive summary</h2><dl>{fields}</dl><ul>{executive}</ul>
+<section id="summary"><h2>Executive summary</h2><dl>{fields}</dl><h3>Material observations</h3><ul class="executive">{executive}</ul>
 {labelled("Most consequential gaps",gap_priority(report))}
-{labelled("First follow-up",report.coverage[0].next_action)}</section>
+<div class="next">{labelled("First follow-up",first_follow_up(report))}</div></section>
 <section id="findings"><h2>Risk findings</h2>{findings or '<p>No validated finding available; see coverage.</p>'}</section>
 <section id="coverage"><h2>Coverage and follow-up</h2><ul>{coverage}</ul></section>
-<section id="evidence"><h2>Supporting evidence</h2>{''.join(tables)}</section>
+<section id="evidence"><h2>{EVIDENCE}</h2>{''.join(tables)}</section>
 <section id="sources"><h2>{SOURCES}</h2><ol>{sources}</ol><ul>{notes}</ul></section>
 <footer>Varyn Risk Intelligence · {escape(report.id)}</footer></main></body></html>"""
 
@@ -175,7 +188,7 @@ def render_pdf(report):
     from reportlab.lib.enums import TA_RIGHT
     from reportlab.lib.pagesizes import letter
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-    from reportlab.platypus import KeepTogether, LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
+    from reportlab.platypus import KeepTogether, LongTable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
     register_memo_fonts()
     output = io.BytesIO()
@@ -208,10 +221,14 @@ def render_pdf(report):
 
     story += [text("VARYN RISK INTELLIGENCE",sub),text(f"{report.company} ({report.symbol})",title_style),
               text(DISCLAIMER), text("Executive summary",heading)]
-    story.extend(labeled(name,value) for name,value in header_fields(report))
+    metadata = Table([[text(name,small),text(value,small)] for name,value in header_fields(report)],
+                     colWidths=(102,424),hAlign="LEFT")
+    metadata.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,-1),colors.HexColor("#edf5f4")),
+                                  ("VALIGN",(0,0),(-1,-1),"TOP")]))
+    story += [metadata,text("Material observations",sub)]
     for label,observation,ids in executive_lines(report):
-        story.append(Paragraph(f"<b>{plain(label)}</b> — {plain(observation)} {references(ids)}",body))
-    story += [labeled("Most consequential gaps",gap_priority(report)),labeled("First follow-up",report.coverage[0].next_action),
+        story.append(Paragraph(f"<b>{plain(label)}</b><br/>{plain(observation)} {references(ids)}",body))
+    story += [labeled("Most consequential gaps",gap_priority(report)),labeled("First follow-up",first_follow_up(report)),
               text("Risk findings",heading)]
     if not report.findings:
         story.append(text("No validated finding available; see coverage."))
@@ -221,7 +238,7 @@ def render_pdf(report):
     story.append(text("Coverage and follow-up",heading))
     for c in report.coverage:
         story.append(KeepTogether([labeled(f"{c.area} · {c.status}",c.gap),labeled("Follow-up",c.next_action)]))
-    story.append(text("Supporting evidence",heading))
+    story.append(text(EVIDENCE,heading))
     for name,rows in report.sections:
         if not rows:
             story.append(KeepTogether([text(name,sub),text("No validated rows. See coverage and follow-up.")]))
@@ -246,7 +263,7 @@ def render_pdf(report):
         story += [table,Spacer(1,4)]
     story.append(text(SOURCES,heading))
     for ordinal,(ids,source,url,detail) in enumerate(source_groups(report),1):
-        story.append(Paragraph(f"<b>{ordinal}. {plain(ids)}</b> — {link(source,url)}. {plain(detail)}",source_style))
+        story.append(Paragraph(f"<b>{ordinal}.</b> {references(ids.split(', '))} — {link(source,url)}. {plain(detail)}",source_style))
     story.extend(text(note,source_style) for note in report.notes)
 
     def footer(canvas, document):
