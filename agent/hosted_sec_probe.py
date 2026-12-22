@@ -14,7 +14,6 @@ from pypdf import PdfReader
 import memo_filing
 import risk_memo
 import sec_edgar
-from market_data_store import utc_now
 
 
 def log(**info):
@@ -74,25 +73,26 @@ def observed_parser(*args, **kwargs):
 
 
 def probe():
+    config = sec_edgar.load_sec_config()
+    declared = "@" in sec_edgar.sec_user_agent(config)
     log(step="start",python=platform.python_version(),platform=platform.system(),
-        selenium=False,contact_is_email="@" in sec_edgar.load_sec_config()["user_agent"])
+        contact_is_email=declared)
+    if not declared:
+        log(step="configuration",gap="VARYN_SEC_CONTACT_EMAIL is required for the hosted trial.")
+        return False
     cases = (
-        ("MTB","0000036270","M&T Bank Corporation","bank",("$167.510B","$6.373B","$13.648B","$1.298B","$775M","$2.257B","3.65%")),
-        ("PNC","0000713676","The PNC Financial Services Group, Inc.","bank",("$466.362B","$79.757B","2.94%","instantaneous")),
-        ("AAPL","0000320193","Apple Inc.","corporate",("Single public issuer","Official fundamentals","Net income")),
+        ("MTB","0000036270","bank",("$167.510B","$6.373B","$13.648B","$1.298B","$775M","$2.257B","3.65%","0000036270-26-000060")),
+        ("PNC","0000713676","bank",("$466.362B","$79.757B","2.94%","instantaneous","0001628280-26-069377")),
+        ("AAPL","0000320193","other",("Single public issuer","Official fundamentals","Net income")),
     )
     with patch.object(sec_edgar,"urlopen",observed_request), patch.object(memo_filing,"parse_bank_filing",observed_parser), \
          patch.object(memo_filing,"request_sec_bytes",observed_bytes), patch.object(risk_memo,"get_macro_context",return_value={}), \
          patch.object(risk_memo,"get_complaint_signal",return_value={}), patch.object(risk_memo,"local_memo_copies_enabled",return_value=False):
-        for symbol,cik,company,kind,expected in cases:
-            fundamentals = {"cik":cik,"entity_name":company,"entity_kind":kind}
-            if kind == "bank":
-                _, rows, gap = memo_filing.bank_filing(fundamentals,utc_now())
-                log(step="filing",symbol=symbol,rows=len(rows),gap=gap)
-                if not rows:
-                    return False
-            else:
-                fundamentals = sec_edgar.get_official_fundamentals(symbol)
+        for symbol,cik,kind,expected in cases:
+            fundamentals = sec_edgar.get_official_fundamentals(symbol)
+            if not fundamentals.get("found") or fundamentals.get("cik") != cik or fundamentals.get("entity_kind") != kind:
+                log(step="fundamentals",symbol=symbol,found=fundamentals.get("found"),kind=fundamentals.get("entity_kind"))
+                return False
             with patch.object(risk_memo,"fetch_market_context",return_value={"official_fundamentals":fundamentals}):
                 result = risk_memo.export_risk_memo({"query":symbol},session_id="isolated-render-probe")
             if result["delivery_status"] != "ready":
