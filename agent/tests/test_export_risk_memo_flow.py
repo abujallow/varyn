@@ -8,7 +8,6 @@ from unittest.mock import MagicMock, patch
 
 import risk_memo
 from audit import AuditLogger
-from providers import ProviderResult
 from safety import SafetyRails
 from tools.registry import build_tool_registry, ToolRuntime
 
@@ -53,22 +52,13 @@ def canned_regulatory(symbol, force=False):
     }
 
 
-def canned_narrative(messages, tools=None):
-    return ProviderResult(
-        reply="M&T Bank shows stable market pricing with limited available fundamentals.",
-        provider="openrouter",
-        model="test-model",
-        status="OpenRouter local agent",
-    )
-
-
 def mocked_data_sources():
     return (
         patch.object(risk_memo, "fetch_market_context", side_effect=canned_market_context),
         patch.object(risk_memo, "get_official_fundamentals", side_effect=canned_fundamentals),
         patch.object(risk_memo, "get_macro_context", side_effect=canned_macro),
         patch.object(risk_memo, "get_complaint_signal", side_effect=canned_regulatory),
-        patch.object(risk_memo, "complete", side_effect=canned_narrative),
+        patch.object(risk_memo, "bank_filing", return_value=(True, (), "Bank filing could not be retrieved.")),
     )
 
 
@@ -230,11 +220,10 @@ class ExportRiskMemoGenerationTests(unittest.TestCase):
         result = self._generate()
         markdown_artifact = next(a for a in result.output["artifacts"] if a["format"] == "markdown")
         markdown_text = base64.b64decode(markdown_artifact["content"]).decode("utf-8")
-        self.assertIn("Not available", markdown_text)
-        # None of the mapped fundamental labels should show a fabricated numeric value --
-        # every fundamentals row must read "Not available" given the mocked empty fields.
-        for label in ("Revenue", "Net income", "Total assets", "Total debt"):
-            self.assertIn(f"{label} | Not available", markdown_text.replace("  ", " "))
+        self.assertIn("Incomplete - no overall risk rating", markdown_text)
+        self.assertIn("Bank filing could not be retrieved", markdown_text)
+        self.assertNotIn("| Revenue |", markdown_text)
+        self.assertIn("No validated finding available", markdown_text)
 
     def test_all_three_artifact_formats_are_produced(self):
         result = self._generate()

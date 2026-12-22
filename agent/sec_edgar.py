@@ -485,6 +485,7 @@ def map_companyfacts(
         "symbol": symbol,
         "cik": identity["cik"],
         "entity_name": raw.get("entityName") or identity.get("name"),
+        "entity_kind": "bank" if {"Deposits", "InterestIncomeExpenseNet"} <= set(facts.get("us-gaap") or {}) else "other",
         "source": "SEC EDGAR companyfacts",
         "source_url": f"https://data.sec.gov/api/xbrl/companyfacts/CIK{identity['cik']}.json",
         "pulled_at": pulled_at,
@@ -550,7 +551,7 @@ def select_latest_fact(facts: dict, spec: dict) -> tuple[dict | None, list[dict]
     compact_candidates = []
     seen = set()
     for candidate in candidates:
-        key = (candidate.get("tag"), candidate.get("accession"), candidate.get("period_end"))
+        key = (candidate.get("tag"), candidate.get("accession"), candidate.get("period_start"), candidate.get("period_end"))
         if key in seen:
             continue
         seen.add(key)
@@ -663,6 +664,7 @@ def compact_fundamentals(fundamentals: dict) -> dict:
         "symbol",
         "cik",
         "entity_name",
+        "entity_kind",
         "source",
         "source_url",
         "pulled_at",
@@ -702,6 +704,24 @@ def sec_status(config: dict | None = None) -> dict:
         },
         "request_interval_seconds": config["request_interval_seconds"],
     }
+
+
+def request_sec_bytes(url: str, config: dict, *, limit: int) -> bytes:
+    """Read a bounded filing using the same SEC identification and request pacing."""
+    global _LAST_REQUEST_AT
+    with _REQUEST_LOCK:
+        wait_seconds = config["request_interval_seconds"] - (time.monotonic() - _LAST_REQUEST_AT)
+        if wait_seconds > 0:
+            time.sleep(wait_seconds)
+        request = Request(url, headers={"User-Agent": config["user_agent"], "Accept-Encoding": "identity"})
+        try:
+            with urlopen(request, timeout=min(config["request_timeout_seconds"], 8)) as response:
+                content = response.read(limit + 1)
+            if len(content) > limit:
+                raise ValueError("SEC filing exceeds the memo size limit.")
+            return content
+        finally:
+            _LAST_REQUEST_AT = time.monotonic()
 
 
 def request_json(url: str, config: dict, *, track_health: bool) -> dict:

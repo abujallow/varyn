@@ -675,7 +675,7 @@ def approved_tool_reply(action: str, output: dict) -> str:
         errors = " ".join(output.get("delivery_errors") or [])
         return (
             f"Risk memo generated for {company}. {availability} "
-            f"{errors} Analyst narrative status: {output.get('narrative_status') or 'unavailable'}."
+            f"{errors} Assessment status: {output.get('assessment_status') or 'unavailable'}."
         ).strip()
     return f"Approved action completed: {action}."
 

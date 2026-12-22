@@ -566,7 +566,8 @@ def summarize_tool_audit(name: str, output: dict) -> dict:
                 "sources": output.get("sources") or [],
                 "download_formats": [item.get("format") for item in output.get("artifacts") or []],
                 "delivery_status": output.get("delivery_status"),
-                "narrative_status": output.get("narrative_status"),
+                "assessment_status": output.get("assessment_status"),
+                "report_id": output.get("report_id"),
             }
         )
     else:

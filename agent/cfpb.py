@@ -156,6 +156,7 @@ def fetch_signal(symbol: str, mapping: dict, config: dict) -> tuple[dict, dict]:
         "source_url": config["base_url"],
         "pulled_at": pulled_at,
         "data_through": meta.get("last_updated") or meta.get("last_indexed") or end.isoformat(),
+        "dataset_cutoff": meta.get("last_updated") or meta.get("last_indexed"),
         "current_window": {
             "start": current_start.isoformat(),
             "end": end.isoformat(),
@@ -166,6 +167,7 @@ def fetch_signal(symbol: str, mapping: dict, config: dict) -> tuple[dict, dict]:
             "end": previous_end.isoformat(),
             "count": previous_count,
         },
+        "entity_filter": {"company": company, "date_field": "date_received"},
         "change_count": change_count,
         "change_percent": change_percent,
         "direction": trend_direction(change_percent, current_count, previous_count),
@@ -201,8 +203,12 @@ def fetch_count(company: str, start: date, end: date, config: dict) -> dict:
     )
     response.raise_for_status()
     payload = response.json()
-    total = ((payload.get("hits") or {}).get("total") or 0)
-    count = int(total.get("value", 0) if isinstance(total, dict) else total)
+    total = (payload.get("hits") or {}).get("total")
+    if isinstance(total, dict):
+        total = total.get("value") if total.get("relation", "eq") == "eq" else None
+    if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+        raise ValueError("CFPB did not report an exact complaint count.")
+    count = total
     meta = payload.get("_meta") or {}
     return {
         "count": count,

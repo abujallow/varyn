@@ -265,17 +265,6 @@ def canned_regulatory(symbol, force=False):
     }
 
 
-def canned_narrative(messages, tools=None):
-    from providers import ProviderResult
-
-    return ProviderResult(
-        reply="M&T Bank shows stable market pricing with limited available fundamentals.",
-        provider="openrouter",
-        model="test-model",
-        status="OpenRouter local agent",
-    )
-
-
 class ConfirmationResolutionRouteTests(SecuredTestCase):
     """Full HTTP-level round trip through /confirmations/{id}: the exact
     boundary the frontend's Vercel safety proxy calls."""
@@ -309,7 +298,7 @@ class ConfirmationResolutionRouteTests(SecuredTestCase):
             ), patch("risk_memo.get_official_fundamentals", side_effect=canned_fundamentals), patch(
                 "risk_memo.get_macro_context", side_effect=canned_macro
             ), patch("risk_memo.get_complaint_signal", side_effect=canned_regulatory), patch(
-                "risk_memo.complete", side_effect=canned_narrative
+                "risk_memo.bank_filing", return_value=(True, (), "No filing available.")
             ):
                 response = self.client.post(
                     f"/confirmations/{confirmation_id}",

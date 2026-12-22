@@ -247,7 +247,7 @@ def normalize_observations(definition: dict, raw: dict, config: dict) -> dict:
         value = number_or_none(item.get("value"))
         if value is None:
             continue
-        observations.append({"date": item.get("date"), "value": value})
+        observations.append({"date": item.get("date"), "value": value, "raw_value": item.get("value")})
     if not observations:
         raise ValueError("No usable FRED observations returned.")
     latest = observations[0]
@@ -262,6 +262,7 @@ def normalize_observations(definition: dict, raw: dict, config: dict) -> dict:
         "frequency": definition["frequency"],
         "unit": definition["unit"],
         "value": latest["value"],
+        "raw_value": latest["raw_value"],
         "observation_date": latest.get("date"),
         "previous_value": previous.get("value") if previous else None,
         "previous_observation_date": previous.get("date") if previous else None,
